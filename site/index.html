@@ -26,6 +26,9 @@
     section { margin-top: 2.8rem; max-width: 50rem; }
     ol { padding-left: 1.4rem; }
     li + li { margin-top: .4rem; }
+    figure { margin: 2.8rem 0 0; }
+    figure img { display: block; width: 100%; height: auto; border: 1px solid #cecbbd; }
+    figcaption { margin-top: .65rem; color: #55544b; font-size: .95rem; }
     code { font-family: ui-monospace, monospace; }
     @media (max-width: 36rem) { main { padding-top: 2.8rem; } }
   </style>
@@ -53,6 +56,10 @@
       </ol>
       <p>The coordinator assigns independent units, tracks progress, and reissues unfinished work when a browser leaves. This page introduces the SDK. The Node.js coordinator runs on your own host.</p>
     </section>
+    <figure>
+      <img src="./cluster-preview.png" width="1456" height="1067" loading="lazy" alt="Swarm dashboard showing a Cornell box render with a host and phone contributing">
+      <figcaption>An earlier Swarm demo with a host computer and a phone sharing a rendering workload.</figcaption>
+    </figure>
     <section>
       <h2>Documentation</h2>
       <nav aria-label="Documentation">

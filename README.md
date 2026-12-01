@@ -8,6 +8,10 @@ Start a Node.js coordinator, open its host console, and scan the invitation on d
 
 [Project site](https://silvanxiang.github.io/Swarm/) · [中文快速入门](docs/quickstart.zh-CN.md) · [Architecture](docs/runtime.md) · [API reference](docs/api.md) · [Custom workload tutorial](docs/workload.md)
 
+![Swarm dashboard showing a Cornell box render with a host and phone contributing](docs/cluster-preview.png)
+
+*An earlier Swarm demo with a host computer and a phone sharing a rendering workload.*
+
 ## Install the SDK
 
 Use **Node.js 22.18 or later** on the host. Install the SDK tarball from GitHub Releases in an existing npm project.
