@@ -1,0 +1,36 @@
+{
+  "name": "@computerization/swarm",
+  "version": "0.1.0",
+  "description": "An open-source, developer-friendly distributed computing SDK that turns multiple devices into one temporary computing cluster.",
+  "type": "module",
+  "private": true,
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/SilvanXiang/Swarm.git"
+  },
+  "engines": {
+    "node": ">=22.18.0"
+  },
+  "exports": {
+    ".": {
+      "types": "./dist-sdk/sdk/index.d.ts",
+      "import": "./dist-sdk/sdk/index.js"
+    }
+  },
+  "scripts": {
+    "build": "node scripts/build-sdk.mjs",
+    "pack:sdk": "node scripts/build-sdk.mjs --pack",
+    "test": "node --test tests/*.test.ts"
+  },
+  "dependencies": {
+    "qrcode": "1.5.4",
+    "ws": "8.23.1"
+  },
+  "devDependencies": {
+    "@types/node": "24.19.4",
+    "@types/qrcode": "1.5.6",
+    "@types/ws": "8.18.2",
+    "typescript": "5.9.3"
+  }
+}

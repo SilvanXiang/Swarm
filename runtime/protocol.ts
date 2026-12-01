@@ -1,0 +1,87 @@
+import manifest from '../package.json' with { type: 'json' };
+
+export const VERSION = manifest.version;
+export { PROTOCOL, MAGIC, HEADER, PROBE_BYTES, PROBE_MAGIC } from './wire.ts';
+
+export interface Job {
+  kind: string;
+  params: Record<string, string | number>;
+}
+export interface Unit {
+  task: number;
+  lease: number;
+}
+export type Mode = 'round-robin' | 'adaptive';
+export type Scope = 'all' | 'host';
+
+export interface DeviceView {
+  id: number;
+  name: string;
+  host: boolean;
+  online: boolean;
+  threads: number;
+  agent: string;
+  kernels: string[];
+  assigned: number;
+  samples: number;
+  units: number;
+  rate: number;
+  rtt: number | null;
+  rxRate: number;
+  txRate: number;
+  bandwidth: number | null;
+  reissued: number;
+  rx: number;
+  tx: number;
+  active: number;
+  current: number | null;
+}
+export interface RunView {
+  id: number;
+  job: Job;
+  mode: Mode;
+  scope: Scope;
+  finished: boolean;
+  stopped: boolean;
+  error: string | null;
+  started: string;
+  elapsedMs: number;
+  completed: number;
+  total: number;
+  units: number;
+  totalUnits: number;
+  rate: number;
+  reissued: number;
+  late: number;
+  digest: string | null;
+  details: Record<string, number | string>;
+  rosterChanged: boolean;
+}
+export interface State {
+  devices: DeviceView[];
+  run: RunView | null;
+}
+export type ServerMessage =
+  | { type: 'welcome'; id: number }
+  | { type: 'work'; run: number; job: Job; units: Unit[] }
+  | { type: 'cancel' }
+  | { type: 'state'; state: State }
+  | { type: 'ping'; at: number }
+  | { type: 'probe' };
+export interface Hello {
+  type: 'hello';
+  protocol: number;
+  token: string;
+  identity: string;
+  name: string;
+  threads: number;
+  agent: string;
+  kernels: string[];
+}
+export interface SlotProgress {
+  task: number;
+  lease: number;
+  row: number;
+}
+export const palette = ['#c64c23', '#008681', '#575bb5', '#a26908', '#a6447e', '#3170a0', '#638131'];
+export const nodeColor = (id: number) => palette[(id - 1) % palette.length];

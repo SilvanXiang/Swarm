@@ -1,0 +1,69 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="description" content="An open-source, developer-friendly distributed computing SDK that turns multiple devices into one temporary computing cluster.">
+  <link rel="icon" href="./mark.svg" type="image/svg+xml">
+  <title>Swarm · Distributed Computing SDK</title>
+  <style>
+    :root { color-scheme: light; font: 16px/1.6 system-ui, sans-serif; background: #f6f5ee; color: #252520; }
+    body { max-width: 68rem; margin: auto; padding: 0 1.25rem; }
+    header, footer { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .75rem; padding: 1rem 0; }
+    header { border-bottom: 1px solid #cecbbd; }
+    footer { border-top: 1px solid #cecbbd; color: #55544b; }
+    .brand { display: flex; align-items: center; gap: .5rem; color: inherit; font-weight: 750; text-decoration: none; }
+    .brand img { width: 2.125rem; height: 2.125rem; }
+    nav { display: flex; flex-wrap: wrap; column-gap: 1.3rem; row-gap: .5rem; }
+    a { color: #934019; text-underline-offset: .2em; }
+    a:focus-visible { outline: 2px solid #934019; outline-offset: .3rem; }
+    main { padding: clamp(2.4rem, 8vw, 6rem) 0 3.4rem; }
+    h1 { margin: 0; max-width: 17ch; font-size: clamp(2.6rem, 7vw, 5rem); line-height: 1.06; letter-spacing: -.065em; }
+    h2 { margin: 0 0 .65rem; line-height: 1.25; letter-spacing: -.025em; }
+    .tagline { margin: 1.25rem 0 0; font-weight: 650; }
+    .about { max-width: 45rem; margin: .75rem 0 1.6rem; font-size: 1.2rem; color: #49483e; }
+    .start { display: inline-block; padding: .55rem .9rem; border-radius: .25rem; background: #ac3b1c; color: #fff; font-weight: 650; text-decoration: none; }
+    section { margin-top: 2.8rem; max-width: 50rem; }
+    ol { padding-left: 1.4rem; }
+    li + li { margin-top: .4rem; }
+    code { font-family: ui-monospace, monospace; }
+    @media (max-width: 36rem) { main { padding-top: 2.8rem; } }
+  </style>
+</head>
+<body>
+  <header>
+    <a class="brand" href="./"><img src="./mark.svg" alt="">Swarm</a>
+    <nav aria-label="Project links">
+      <a href="https://github.com/SilvanXiang/Swarm">GitHub</a>
+      <a href="https://github.com/SilvanXiang/Swarm/releases">Releases</a>
+      <a href="https://github.com/SilvanXiang/Swarm/blob/main/docs/quickstart.zh-CN.md" lang="zh-CN">中文快速入门</a>
+    </nav>
+  </header>
+  <main>
+    <h1>Distributed computing with Swarm</h1>
+    <p class="tagline"><span lang="zh-CN">聚算成势。</span> Compute together, Go beyond.</p>
+    <p class="about">An open-source, developer-friendly distributed computing SDK that turns multiple devices into one temporary computing cluster.</p>
+    <a class="start" href="https://github.com/SilvanXiang/Swarm#install-the-sdk">Install the SDK</a>
+    <section>
+      <h2>Run a cluster on your local network</h2>
+      <ol>
+        <li>Define a browser worker module and a host-side reducer.</li>
+        <li>Start a local coordinator with <code>createCluster()</code>.</li>
+        <li>Scan the invitation from a second device and start a workload.</li>
+      </ol>
+      <p>The coordinator assigns independent units, tracks progress, and reissues unfinished work when a browser leaves. This page introduces the SDK. The Node.js coordinator runs on your own host.</p>
+    </section>
+    <section>
+      <h2>Documentation</h2>
+      <nav aria-label="Documentation">
+        <a href="https://github.com/SilvanXiang/Swarm/blob/main/docs/api.md">API reference</a>
+        <a href="https://github.com/SilvanXiang/Swarm/blob/main/docs/workload.md">Custom workloads</a>
+        <a href="https://github.com/SilvanXiang/Swarm/blob/main/docs/runtime.md">Architecture</a>
+      </nav>
+    </section>
+  </main>
+  <footer>
+    <a href="https://github.com/SilvanXiang/Swarm/blob/main/LICENSE">MIT license</a>
+  </footer>
+</body>
+</html>

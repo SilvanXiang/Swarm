@@ -1,0 +1,41 @@
+# Swarm
+
+**聚算成势。Compute together, Go beyond.**
+
+An open-source, developer-friendly distributed computing SDK that turns multiple devices into one temporary computing cluster.
+
+Start a Node.js coordinator, open its host console, and scan the invitation on devices on the same local network. Their browser Web Workers execute your calculation. Swarm schedules independent work units, validates result envelopes, and reissues unfinished units when a worker leaves. Your workload defines each calculation and how to combine accepted results.
+
+[Project site](https://silvanxiang.github.io/Swarm/) · [中文快速入门](docs/quickstart.zh-CN.md) · [Architecture](docs/runtime.md) · [API reference](docs/api.md) · [Custom workload tutorial](docs/workload.md)
+
+## Install the SDK
+
+Use **Node.js 22.18 or later** on the host. Install the SDK tarball from GitHub Releases in an existing npm project.
+
+```sh
+npm install https://github.com/SilvanXiang/Swarm/releases/download/v0.1.0/computerization-swarm-0.1.0.tgz
+```
+
+If you have a local copy of the tarball, pass its file path to `npm install`. Import `createCluster` and `defineWorkload` from `@computerization/swarm` in a Node.js ES module. The [custom workload tutorial](docs/workload.md) provides a complete worker and reducer you can copy into your project.
+
+After starting the cluster, open the printed loopback URL on the host. Use **Join the cluster** to invite another browser on the local network. The host console and invited browsers can all contribute work.
+
+## What Swarm supports
+
+- A Node.js cluster API and built-in web console with QR invitations for a trusted LAN.
+- JavaScript ES modules loaded into browser Web Workers and paired with host-side reducers.
+- Adaptive and fixed round-robin scheduling, heartbeat-based failure detection, and reassignment of unfinished leases.
+- Cancellation, progress telemetry, and reports for successful runs.
+
+The coordinator holds one active batch run in memory at a time. The SDK uses ordinary LAN HTTP and WebSockets and assumes trusted participants. Choose work that can be split and safely retried.
+
+## Build from source
+
+```sh
+npm ci
+npm run build
+npm test
+npm run pack:sdk
+```
+
+See [CONTRIBUTING.md](CONTRIBUTING.md) for development guidance. Swarm is licensed under the [MIT license](LICENSE).

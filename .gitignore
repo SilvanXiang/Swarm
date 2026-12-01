@@ -1,0 +1,12 @@
+node_modules/
+dist-sdk/
+release-artifacts/
+*.log
+*.tgz
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.pfx
+.DS_Store

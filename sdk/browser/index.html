@@ -1,0 +1,92 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="theme-color" content="#f7f7f2" />
+    <title>Swarm</title>
+    <link rel="stylesheet" href="/sdk/browser/ui.css" />
+    <script type="module" src="/sdk/browser/ui.js"></script>
+  </head>
+  <body>
+    <main>
+      <header>
+        <strong>Swarm</strong>
+        <span id="version" class="muted"></span>
+      </header>
+      <section class="hero">
+        <div>
+          <h1 id="title">Swarm</h1>
+          <p id="description">Compute together, Go beyond.</p>
+        </div>
+        <button id="leave" hidden>Leave swarm</button>
+        <button id="rejoin" hidden>Rejoin swarm</button>
+      </section>
+      <p id="connection" role="status"></p>
+      <p id="error" role="alert" hidden></p>
+      <div id="host-panels" class="panels" hidden>
+        <section id="controls" aria-labelledby="work-title" hidden>
+          <h2 id="work-title">Run a workload</h2>
+          <form id="workload-form">
+            <label for="workload">Workload</label>
+            <select id="workload" required></select>
+            <label for="params">Parameters (JSON)</label>
+            <textarea id="params" rows="7" spellcheck="false" required></textarea>
+            <label for="mode">Scheduler</label>
+            <select id="mode">
+              <option value="adaptive">Adaptive</option>
+              <option value="round-robin">Fixed round robin</option>
+            </select>
+            <div class="buttons">
+              <button id="start" type="submit" class="primary" disabled>Start workload</button>
+              <button id="stop" type="button" hidden>Stop</button>
+            </div>
+          </form>
+        </section>
+        <section id="invite" aria-labelledby="join-title" hidden>
+          <h2 id="join-title">Join the cluster</h2>
+          <div class="invite">
+            <a id="qr-link" aria-label="Open worker invitation" target="_blank" rel="noreferrer">
+              <img id="qr" alt="Scan to join this Swarm cluster" width="148" height="148" hidden />
+            </a>
+            <div>
+              <p>Scan from a device on the same network, or open the invitation link.</p>
+              <a id="join-url" target="_blank" rel="noreferrer"></a>
+              <div id="interfaces" hidden>
+                <label for="interface">Network interface</label>
+                <select id="interface"></select>
+              </div>
+            </div>
+          </div>
+        </section>
+      </div>
+      <section id="run" aria-labelledby="run-title" hidden>
+        <div class="section-title">
+          <h2 id="run-title">Current run</h2>
+          <strong id="run-status" role="status"></strong>
+        </div>
+        <p id="job" class="muted"></p>
+        <p id="run-error" role="alert" hidden></p>
+        <progress id="progress" aria-label="Accepted work"></progress>
+        <p id="counts"></p>
+        <dl id="run-details"></dl>
+      </section>
+      <section aria-labelledby="devices-title">
+        <h2 id="devices-title">Devices</h2>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th scope="col">Device</th>
+                <th scope="col">Status</th>
+                <th scope="col">Threads</th>
+                <th scope="col">Accepted units</th>
+              </tr>
+            </thead>
+            <tbody id="devices"></tbody>
+          </table>
+        </div>
+      </section>
+    </main>
+  </body>
+</html>
