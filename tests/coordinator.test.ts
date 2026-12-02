@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { Coordinator, type Link, type Peer } from '../runtime/coordinator.ts';
-import { HEADER, MAGIC, type ServerMessage, type Unit } from '../runtime/protocol.ts';
+import { HEADER, MAGIC, type ComputeMode, type ServerMessage, type Unit } from '../runtime/protocol.ts';
 import { Scheduler, type Candidate } from '../runtime/scheduler.ts';
 import type { Workload } from '../runtime/workload.ts';
 
@@ -31,10 +31,12 @@ class Wire implements Link {
   batches: Unit[] = [];
   closes: number[] = [];
   cancels = 0;
+  modes: ComputeMode[] = [];
 
   send(message: ServerMessage) {
     if (message.type === 'work') this.batches.push(...message.units);
     if (message.type === 'cancel') this.cancels++;
+    if (message.type === 'compute-mode') this.modes.push(message.mode);
   }
 
   take(): Unit[] {
@@ -46,16 +48,21 @@ class Wire implements Link {
   }
 }
 
-function connect(coordinator: Coordinator, identity: string, threads = 1) {
+function connect(coordinator: Coordinator, identity: string, threads = 1, computeModes?: ComputeMode[]) {
   const link = new Wire();
-  const peer = coordinator.join({
-    identity,
-    name: identity,
-    host: identity === 'host',
-    threads,
-    agent: 'test',
-    kernels: [KIND],
-  }, link);
+  const peer = coordinator.join(
+    {
+      identity,
+      name: identity,
+      host: identity === 'host',
+      threads,
+      agent: 'test',
+      kernels: [KIND],
+      computeModes,
+      computeMode: computeModes ? 'cpu' : undefined,
+    },
+    link,
+  );
   return { peer, link };
 }
 
@@ -66,6 +73,101 @@ function packet(run: number, unit: Unit, value: number) {
   }
   return view;
 }
+
+test('an online device changes compute capacity and selectively returns a lease', () => {
+  const runtime = new Coordinator(() => 0);
+  const host = connect(runtime, 'host', 2, ['cpu', 'device', 'webgpu']);
+  const guest = connect(runtime, 'guest');
+  const run = runtime.start(createWorkload(8 * CHUNK), 'round-robin', 'all');
+  runtime.pump();
+  const [failed, draining] = host.link.take();
+  const pending = host.peer.outstanding;
+  assert.equal(runtime.setComputeMode(host.peer.id, 'webgpu'), true);
+  assert.equal(runtime.setComputeMode(guest.peer.id, 'webgpu'), false);
+  assert.deepEqual(host.link.modes, ['webgpu']);
+  assert.equal(host.peer.info.computeMode, 'cpu');
+
+  runtime.updateCompute(host.peer, { threads: 0, kernels: [], computeMode: 'webgpu' });
+  runtime.release(host.peer, run, failed.task, failed.lease + 1);
+  assert.equal(host.peer.outstanding, pending);
+  runtime.release(host.peer, run, failed.task, failed.lease);
+  runtime.result(host.peer, packet(run, failed, 1));
+  runtime.result(host.peer, packet(run, draining, 1));
+  assert.equal(host.peer.outstanding, pending - 2);
+  assert.equal(host.peer.reissued, 1);
+  assert.equal(host.peer.samples, CHUNK);
+  assert.equal(host.peer.link, host.link);
+  assert.equal(runtime.state().run!.late, 1);
+
+  for (const unit of guest.link.take()) runtime.result(guest.peer, packet(run, unit, 1));
+  runtime.pump();
+  const replacement = guest.link.take().find((unit) => unit.task === failed.task);
+  assert.ok(replacement);
+  assert.notEqual(replacement.lease, failed.lease);
+  assert.deepEqual(host.link.take(), []);
+});
+
+test('a revoked variable range is resized without losing or crediting an atom twice', () => {
+  const runtime = new Coordinator(() => 0);
+  const host = connect(runtime, 'host');
+  const guest = connect(runtime, 'guest');
+  const work = createWorkload(80 * CHUNK);
+  const credited = new Set<number>();
+  const accept = (first: number, count: number, value: DataView) => {
+    if (value.getUint32(0, true) !== count * CHUNK) return false;
+    for (let offset = 0; offset < count; offset++) {
+      assert.ok(!credited.has(first + offset));
+      credited.add(first + offset);
+    }
+    return true;
+  };
+  const id = runtime.start(
+    {
+      ...work,
+      merge: (first, data) => accept(first, 1, data),
+      range: {
+        maxUnits: () => 16,
+        measure: (_first, count) => ({ cost: count * CHUNK, bytes: 4 }),
+        merge: accept,
+      },
+      finish: () => String(credited.size),
+    },
+    'elastic',
+    'all',
+  );
+  host.peer.speed = 1;
+  guest.peer.speed = 500;
+  runtime.pump();
+  const stale = guest.link.take()[0];
+  const lost = stale.count!;
+  assert.ok(lost > 1, 'the guest must actually hold a variable-size lease');
+  runtime.drop(guest.peer, 4001, 'Test timeout');
+  assert.equal(runtime.state().run!.reissuedCost, lost * CHUNK);
+  runtime.result(guest.peer, packet(id, stale, lost * CHUNK));
+  assert.equal(credited.size, 0);
+  const [outstanding] = host.link.take();
+  runtime.result(host.peer, packet(id, outstanding, CHUNK));
+  runtime.pump();
+  let resized = false;
+  for (let turn = 0; turn < 100 && !runtime.state().run!.finished; turn++) {
+    for (const lease of host.link.take()) {
+      const count = lease.count ?? 1;
+      if (lease.task === stale.task) {
+        assert.notEqual(lease.lease, stale.lease);
+        resized = count < lost;
+      }
+      runtime.result(host.peer, packet(id, lease, count * CHUNK));
+    }
+    runtime.pump();
+  }
+  const run = runtime.state().run!;
+  assert.ok(resized);
+  assert.equal(run.digest, '80');
+  assert.equal(run.units, 80);
+  assert.equal(run.completed, 80 * CHUNK);
+  assert.equal(run.reissued, lost);
+  assert.ok(run.dispatches < run.totalUnits);
+});
 
 test('a revoked lease and a duplicate packet contribute zero work after reassignment', () => {
   const coordinator = new Coordinator();
@@ -85,9 +187,12 @@ test('a revoked lease and a duplicate packet contribute zero work after reassign
   coordinator.result(host.peer, packet(id, owned[1], 1));
   coordinator.pump();
   const replacement = host.link.take();
-  assert.deepEqual(replacement.map(unit => unit.task).sort(), abandoned.map(unit => unit.task).sort());
+  assert.deepEqual(
+    replacement.map((unit) => unit.task).sort(),
+    abandoned.map((unit) => unit.task).sort(),
+  );
   for (const stale of abandoned) {
-    assert.notEqual(stale.lease, replacement.find(unit => unit.task === stale.task)?.lease);
+    assert.notEqual(stale.lease, replacement.find((unit) => unit.task === stale.task)?.lease);
     coordinator.result(host.peer, packet(id, stale, 999));
   }
   for (const unit of replacement) coordinator.result(host.peer, packet(id, unit, 1));
@@ -155,7 +260,10 @@ test('an open connection with a stalled task causes reassignment', () => {
   function heartbeat(peer: Peer, time: number, row: number) {
     now = time;
     peer.lastSeen = now;
-    coordinator.progress(peer, [{ ...stalled, row: 1 }, { ...progressing, row }]);
+    coordinator.progress(peer, [
+      { ...stalled, row: 1 },
+      { ...progressing, row },
+    ]);
     coordinator.tick();
   }
   heartbeat(peer, 0, 1);
@@ -189,7 +297,10 @@ test('a reducer failure releases both peers and ignores packets from the failed 
   assert.equal(failed.digest, null);
   assert.equal(host.link.cancels, 1);
   assert.equal(guest.link.cancels, 1);
-  assert.deepEqual(coordinator.state().devices.map((device) => device.assigned), [0, 0]);
+  assert.deepEqual(
+    coordinator.state().devices.map((device) => device.assigned),
+    [0, 0],
+  );
 
   const recoveredId = coordinator.start(createWorkload(CHUNK), 'round-robin', 'all');
   coordinator.pump();
@@ -235,7 +346,12 @@ test('stop cancels the current leases and permits a new run on the same devices'
 test('adaptive selection accounts for compute and wire time', () => {
   const scheduler = new Scheduler();
   const slowLink: Candidate = {
-    threads: 1, outstanding: 0, outstandingCost: 0, speed: 100, rtt: 4, bandwidth: 200,
+    threads: 1,
+    outstanding: 0,
+    outstandingCost: 0,
+    speed: 100,
+    rtt: 4,
+    bandwidth: 200,
   };
   const slowerCpu: Candidate = { ...slowLink, speed: 80, rtt: 1, bandwidth: 5000 };
   assert.equal(scheduler.choose('adaptive', [slowLink, slowerCpu], 1000, 3072, 50), 1);

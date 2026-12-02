@@ -1,5 +1,14 @@
 import { PROBE_BYTES, PROBE_MAGIC, PROTOCOL } from '../../runtime/wire.ts';
-import type { ServerMessage, State, SlotProgress, Unit, Job } from '../../runtime/protocol.ts';
+import type {
+  ExecutorInfo,
+  ServerMessage,
+  State,
+  SlotProgress,
+  Unit,
+  Job,
+  WorkerExecutor,
+  ComputeMode,
+} from '../../runtime/protocol.ts';
 
 interface Setup {
   token: string;
@@ -7,9 +16,13 @@ interface Setup {
   version: string;
 }
 
+export type { ComputeMode };
+
 interface BrowserOptions {
   createWorker: () => Worker;
   loadWorkerInit: () => Promise<object>;
+  compute?: ComputeMode;
+  computeModes?: ComputeMode[];
 }
 
 type Status = 'connecting' | 'online' | 'reconnecting' | 'left' | 'error';
@@ -19,11 +32,17 @@ interface View {
   id: number;
   setup: Setup | null;
   state: State;
+  computeMode: ComputeMode;
+  computeError?: string;
 }
+type ExecutorKind = 'cpu' | 'webgpu';
 interface Slot {
+  kind: ExecutorKind;
   worker: Worker;
-  current: SlotProgress | null;
-  ready: boolean;
+  current: (SlotProgress & { run: number }) | null;
+  kinds?: string[];
+  executor?: WorkerExecutor;
+  draining: boolean;
 }
 const empty: State = { devices: [], run: null };
 const query = new URLSearchParams(location.search);
@@ -60,11 +79,15 @@ export class BrowserClient {
     id: 0,
     setup: null,
     state: empty,
+    computeMode: 'cpu',
   };
   private listeners = new Set<() => void>();
   private socket: WebSocket | null = null;
   private slots: Slot[] = [];
+  private failures = { cpu: 0, webgpu: 0 };
   private queue: { run: number; job: Job; unit: Unit }[] = [];
+  private resources?: object;
+  private firstWorker?: () => void;
   private cached?: Promise<object>;
   private epoch = 0;
   private retry?: ReturnType<typeof setTimeout>;
@@ -73,6 +96,7 @@ export class BrowserClient {
   private readonly options: BrowserOptions;
   constructor(options: BrowserOptions) {
     this.options = options;
+    this.view.computeMode = options.compute ?? 'cpu';
   }
   get = () => this.view;
   subscribe = (f: () => void) => {
@@ -87,50 +111,118 @@ export class BrowserClient {
     this.queue = [];
     for (const s of this.slots) s.worker.terminate();
     this.slots = [];
+    this.resources = undefined;
+    this.firstWorker?.();
+    this.firstWorker = undefined;
+  }
+  private release(run: number, { task, lease }: Unit) {
+    if (this.socket?.readyState === WebSocket.OPEN)
+      this.socket.send(JSON.stringify({ type: 'release', run, task, lease }));
   }
   private pump() {
-    for (const s of this.slots)
-      if (s.ready && !s.current && this.queue.length) {
-        const job = this.queue.shift()!;
-        s.current = { ...job.unit, row: 0 };
-        s.worker.postMessage({ type: 'run', ...job });
-      }
+    const available = this.slots.filter((slot) => !slot.draining);
+    this.queue = this.queue.filter((work) => {
+      if (available.some((slot) => !slot.kinds || slot.kinds.includes(work.job.kind))) return true;
+      this.release(work.run, work.unit);
+      return false;
+    });
+    for (const slot of available) {
+      if (!slot.kinds || slot.current) continue;
+      const index = this.queue.findIndex((work) => slot.kinds!.includes(work.job.kind));
+      if (index < 0) continue;
+      const [work] = this.queue.splice(index, 1);
+      slot.current = { ...work.unit, run: work.run, row: 0 };
+      slot.worker.postMessage({ type: 'run', ...work });
+    }
   }
-  private createWorkers(resources: object, epoch: number) {
-    return Promise.all(
-      Array.from(
-        { length: this.threads },
-        () =>
-          new Promise<string[]>((resolve, reject) => {
-            const worker = this.options.createWorker();
-            const slot: Slot = { worker, current: null, ready: false };
-            this.slots.push(slot);
-            worker.onerror = (e) => {
-              if (epoch !== this.epoch || !this.slots.includes(slot)) return;
-              if (!slot.ready) reject(new Error(e.message));
-              else this.fail('Compute worker stopped: ' + e.message);
-            };
-            worker.onmessage = ({ data }) => {
-              if (epoch !== this.epoch || !this.slots.includes(slot)) return;
-              if (data.type === 'ready') {
-                slot.ready = true;
-                resolve(data.kinds);
-                this.pump();
-              } else if (data.type === 'error') {
-                if (!slot.ready) reject(new Error(data.message));
-                else this.fail(data.message);
-              } else if (data.type === 'progress' && slot.current) {
-                slot.current.row = data.row;
-              } else if (data.type === 'result') {
-                slot.current = null;
-                if (this.socket?.readyState === WebSocket.OPEN) this.socket.send(data.packet);
-                this.pump();
-              }
-            };
-            worker.postMessage({ type: 'init', ...resources });
-          }),
-      ),
-    );
+  private computeStatus() {
+    const ready = this.slots.filter((slot) => slot.kinds && !slot.draining);
+    const gpu = ready.find((slot) => slot.executor?.kind === 'webgpu')?.executor;
+    const executor: ExecutorInfo | undefined = gpu?.kind === 'webgpu'
+      ? ready.length > 1 ? { ...gpu, kind: 'hybrid' } : gpu
+      : ready[0]?.executor;
+    return {
+      threads: ready.length,
+      kernels: [...new Set(ready.flatMap((slot) => slot.kinds!))],
+      executor,
+      computeMode: this.view.computeMode,
+      computeError: this.view.computeError,
+    };
+  }
+  private announceCompute() {
+    const status = this.computeStatus();
+    if (status.threads || !this.slots.some((slot) => !slot.draining)) {
+      this.firstWorker?.();
+      this.firstWorker = undefined;
+    }
+    if (this.view.status === 'online' && this.socket?.readyState === WebSocket.OPEN)
+      this.socket.send(JSON.stringify({ type: 'executor', ...status }));
+  }
+  private removeSlot(slot: Slot) {
+    slot.worker.terminate();
+    this.slots.splice(this.slots.indexOf(slot), 1);
+  }
+  private createWorker(kind: ExecutorKind, resources: object) {
+    const worker = this.options.createWorker();
+    const slot: Slot = { kind, worker, current: null, draining: false };
+    this.slots.push(slot);
+    const failed = (reason: string) => {
+      if (!this.slots.includes(slot)) return;
+      this.removeSlot(slot);
+      if (!slot.draining) this.failures[kind]++;
+      this.patch({ computeError: reason });
+      this.reconcileWorkers();
+      if (slot.current) this.release(slot.current.run, slot.current);
+    };
+    worker.onerror = (event) => {
+      event.preventDefault();
+      failed(event.message);
+    };
+    worker.onmessageerror = () => failed('Could not read the compute worker message.');
+    worker.onmessage = ({ data }) => {
+      if (!this.slots.includes(slot)) return;
+      if (data.type === 'ready') {
+        slot.kinds = data.kinds;
+        slot.executor = data.executor;
+        this.announceCompute();
+        this.pump();
+      } else if (data.type === 'error') {
+        failed(data.message);
+      } else if (data.type === 'progress' && slot.current) {
+        slot.current.row = data.row;
+      } else if (data.type === 'result') {
+        slot.current = null;
+        if (this.socket?.readyState === WebSocket.OPEN) this.socket.send(data.packet);
+        if (slot.draining) this.removeSlot(slot);
+        this.pump();
+      }
+    };
+    const compute = kind === 'webgpu' && this.view.computeMode === 'device' ? 'device' : kind;
+    worker.postMessage({ type: 'init', ...resources, compute });
+  }
+  private reconcileWorkers() {
+    if (!this.resources) return;
+    const mode = this.view.computeMode;
+    const webgpu = Number(mode !== 'cpu' && !this.failures.webgpu);
+    const wanted = {
+      webgpu,
+      cpu: mode === 'webgpu' ? 0 : Math.max(0, Math.min(this.threads, 4 - webgpu) - this.failures.cpu),
+    };
+    for (const slot of [...this.slots]) {
+      slot.draining = wanted[slot.kind] <= 0;
+      if (!slot.draining) wanted[slot.kind]--;
+      else if (!slot.current) this.removeSlot(slot);
+    }
+    for (const kind of ['cpu', 'webgpu'] as const)
+      for (let i = 0; i < wanted[kind]; i++) this.createWorker(kind, this.resources);
+    this.announceCompute();
+    this.pump();
+  }
+  setComputeMode(mode: ComputeMode) {
+    if (!(this.options.computeModes ?? ['cpu']).includes(mode)) return;
+    this.failures = { cpu: 0, webgpu: 0 };
+    this.patch({ computeMode: mode, computeError: undefined });
+    this.reconcileWorkers();
   }
   async connect() {
     clearTimeout(this.retry);
@@ -139,9 +231,11 @@ export class BrowserClient {
     this.stopWorkers();
     this.socket?.close();
     this.socket = null;
+    this.failures = { cpu: 0, webgpu: 0 };
     this.patch({
       status: this.attempts ? 'reconnecting' : 'connecting',
       message: 'Loading compute engine…',
+      computeError: undefined,
     });
     try {
       const tokenPromise = this.host
@@ -165,7 +259,10 @@ export class BrowserClient {
       }
       const token = setup?.token ?? location.hash.slice(1);
       if (!token) throw new Error('Scan the invitation on the host console.');
-      const ready = await this.createWorkers(resources, epoch);
+      this.resources = resources;
+      const firstWorker = new Promise<void>((resolve) => { this.firstWorker = resolve; });
+      this.reconcileWorkers();
+      await firstWorker;
       if (epoch !== this.epoch) return;
       this.patch({ message: 'Connecting to coordinator…' });
       const ws = new WebSocket(
@@ -192,9 +289,9 @@ export class BrowserClient {
             token,
             identity: identity(),
             name: (query.get('name') || (this.host ? 'Host' : deviceName())).slice(0, 64),
-            threads: this.threads,
+            ...this.computeStatus(),
+            computeModes: this.options.computeModes ?? ['cpu'],
             agent: navigator.userAgent.slice(0, 500),
-            kernels: ready[0],
           }),
         );
       ws.onmessage = ({ data }) => {
@@ -205,17 +302,21 @@ export class BrowserClient {
           case 'welcome':
             this.attempts = 0;
             this.patch({ id: m.id, status: 'online', message: '' });
+            this.announceCompute();
+            break;
+          case 'compute-mode':
+            this.setComputeMode(m.mode);
             break;
           case 'work':
             for (const unit of m.units) this.queue.push({ run: m.run, job: m.job, unit });
             this.pump();
             break;
-          case 'cancel':
+          case 'cancel': {
             this.stopWorkers();
-            void this.createWorkers(resources, epoch).catch((e: Error) => {
-              if (epoch === this.epoch) this.fail(e.message);
-            });
+            this.resources = resources;
+            this.reconcileWorkers();
             break;
+          }
           case 'state':
             this.patch({ state: m.state });
             break;
@@ -261,10 +362,6 @@ export class BrowserClient {
     const delay = Math.min(8000, 500 * 2 ** Math.min(4, this.attempts++));
     this.patch({ status: 'reconnecting', message: 'Connection lost. Rejoining…' });
     this.retry = setTimeout(() => void this.connect(), delay);
-  }
-  private fail(message: string) {
-    this.leave();
-    this.patch({ status: 'error', message });
   }
   leave() {
     ++this.epoch;

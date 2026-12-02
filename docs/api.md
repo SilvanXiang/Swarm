@@ -4,13 +4,15 @@ Import `createCluster` and `defineWorkload` from `@computerization/swarm` in a N
 
 ## `createCluster(options)`
 
-The signature is `createCluster(options: ClusterOptions): Promise<Cluster>`. It creates a coordinator and opens its HTTP and WebSocket listener.
+The signature is `createCluster(options: ClusterOptions): Promise<Cluster>`. It creates a coordinator and opens its HTTP and WebSocket listener, with optional TLS for browser WebGPU.
 
 | Option | Type | Description |
 | --- | --- | --- |
 | `workloads` | `readonly WorkloadDefinition[]` | Registry of one to 16 host reducers and browser modules. Workload identifiers must be unique. |
 | `port` | `number` | TCP port. Defaults to `4317`. Pass `0` to let the OS select an unused port. |
 | `bind` | `'0.0.0.0' \| '127.0.0.1'` | Defaults to `'0.0.0.0'` for LAN access. Use `'127.0.0.1'` for co-located tests. |
+| `tls` | `{ cert: string \| Buffer; key: string \| Buffer }` | PEM certificate and key for HTTPS and WSS. Devices must trust the certificate. Include `127.0.0.1` and the invitation host in its subject alternative names. |
+| `inviteHost` | `string` | IPv4 address or DNS hostname to use in invitation URLs. Defaults to automatic LAN address discovery. |
 
 The host opens the returned loopback URL. On the LAN, invited browsers use the same listener with an invitation URL. The host can run tasks from the dashboard or from its Node.js program.
 
@@ -25,12 +27,26 @@ The host opens the returned loopback URL. On the LAN, invited browsers use the s
 | `qr(index?: number): Promise<string>` | SVG QR code for the selected invitation. Index defaults to `0`. Rejects with `RangeError` for an unknown index. |
 | `start(kind: string, params?: Parameters, options?: RunOptions): number` | Creates a fresh reducer, starts work and returns the run ID. Supplied parameters override the defaults. |
 | `stop(id: number): boolean` | Cancels outstanding leases for a matching active run and keeps workers connected. Returns `true` for the current run ID, including one that already ended, and `false` for an unknown or replaced run. |
+| `setComputeMode(deviceId: number, mode: ComputeMode): boolean` | Sends a mode request to an online device. Returns `false` when the device is offline, unknown, or lacks support for that mode. |
 | `report(): ClusterReport \| null` | Returns the successful current run and its final device timings. Returns `null` during an active run or after a stop or failure. |
 | `close(): Promise<void>` | Closes the listener and worker connections. Await it for orderly shutdown. Repeated calls return the same promise. |
 
-Pass `options.mode` as `'adaptive'` (the default) or `'round-robin'`. Adaptive mode uses measured work rate and network indicators. Round robin cycles through eligible devices with a fixed queue depth. Pass `options.scope` as `'all'` (the default) or `'host'`. The host scope schedules only on the host browser. The coordinator supports one active run at a time and requires an eligible connected browser before starting. `start` throws if these conditions fail or if the workload identifier, options or parameters are invalid.
+Pass `options.mode` as `'adaptive'` (the default), `'round-robin'` or `'elastic'`. Adaptive mode uses measured work rate and network indicators. Round robin cycles through eligible devices with a fixed queue depth. Elastic mode also chooses the number of contiguous atomic units in a lease when the workload supplies a range codec. Pass `options.scope` as `'all'` (the default) or `'host'`. The host scope schedules only on the host browser. The coordinator supports one active run at a time and requires an eligible connected browser before starting. `start` throws if these conditions fail or if the workload identifier, options or parameters are invalid.
 
 `Parameters` is a record of up to 64 finite numbers or strings. Keys start with a letter and contain up to 64 letters, digits, underscores or hyphens. Strings may contain up to 1,024 characters. The reducer factory applies any additional rules for the workload.
+
+### Change a device's compute mode
+
+A browser joins in `'cpu'` mode. When a cluster has a workload with a `gpuWorkerFile`, its browsers also advertise `'device'` and `'webgpu'`. Use `'device'` to keep the CPU workers and request a GPU worker. Use `'webgpu'` to restrict new work to the GPU. Set `'cpu'` to stop assigning new work to that device's GPU and let its current lease finish. Each action keeps the device on the same connection and preserves accepted results.
+
+```js
+const guest = cluster.state().devices.find((device) => device.online && !device.host);
+if (guest?.computeModes?.includes('device')) {
+  cluster.setComputeMode(guest.id, 'device');
+}
+```
+
+The request is asynchronous. Check `state()` for the reported `computeMode`, ready `executor`, and any `computeError`. A mode request can be accepted while the GPU is still starting. A GPU that fails in `'device'` mode can leave the CPU workers available. WebGPU requires a hardware adapter and a secure browser context. Loopback HTTP can be used on the coordinator. Use trusted HTTPS for LAN guests.
 
 ## `defineWorkload(definition)`
 
@@ -42,6 +58,7 @@ Returns a typed workload definition for the cluster registry. Define an applicat
 | `label` | Label of one to 100 characters in the host console. |
 | `defaults` | Initial parameter object for the host console and runs that omit explicit parameters. |
 | `workerFile` | Path or file URL to the browser ES module. It must be usable directly by the browser. Bundle its dependencies if needed. |
+| `gpuWorkerFile` | Optional path or file URL to a GPU worker ES module for the same workload. Its default-exported factory accepts a `GPUDevice` and returns a kernel, synchronously or asynchronously. |
 | `create(params)` | Validates parameters and returns a fresh host-side `Workload` reducer. |
 
 A reducer lives for one run and implements the following contract.
@@ -52,22 +69,30 @@ A reducer lives for one run and implements the following contract.
 | `count` | Number of indexed work units, from one to 4,294,967,295. Indexes run from zero through `count - 1`. |
 | `totalCost` | Total useful work across units, as a positive finite number. It is the denominator for displayed progress. |
 | `unit(index)` | Returns `{ cost, bytes }` for the indexed unit. Cost is positive and finite. Declare the exact payload length as an integer between zero and 65,516 bytes. |
+| `range?` | Optional `WorkloadRange` codec for contiguous atomic units. Fixed modes continue using `unit` and `merge`. |
 | `merge(index, payload, device)` | Validates the `DataView` payload, then reduces it. Return `false` to reject it and leave reducer state intact. The coordinator supplies the numeric device ID. |
 | `finish()` | Finalizes accepted results and returns a reproducibility digest string. |
 | `details()` | Returns a small object of numbers and strings for the console and API state. |
 
 The JavaScript module exports a default function `(params, index, progress) => result`. It can return an `ArrayBuffer`, a `Uint8Array`, or a promise for either. The SDK supplies run and lease metadata and records execution time. Call `progress(n)` with increasing nonnegative integer work markers for long units. Allow for retries by keeping effects local to the calculation. The host may merge units in a different order from dispatch, so the reduction should commute or explicitly reconstruct an order.
 
+For GPU execution, write a `gpuWorkerFile` default export in the form `(device) => (params, index, progress, count) => result`. Set up your shaders and pipelines in the factory. The returned kernel follows the same payload contract as the CPU kernel. In mixed mode the scheduler may use either implementation for the same work unit, so both must be valid for the same reducer.
+
+For an elastic codec, `range.maxUnits(first)` returns the largest legal prefix, `range.measure(first, count)` returns useful cost and exact aggregate payload bytes, and `range.merge(first, count, payload, device)` validates and reduces the whole range. The SDK passes the atomic count to the worker as its fourth parameter, with `1` for ordinary tasks. An aggregate must account for exactly the same atoms as the single-unit path. The scheduler can cap its choice at 64 atoms per lease and at the same per-message payload limit. Workloads without a range codec can use elastic peer selection with single-unit leases.
+
 ## State and reporting
 
-`state()` returns `{ devices, run }`. Read these snapshots as telemetry. The package exports `Cluster`, `ClusterOptions`, `RunOptions`, `Invitation`, `ClusterReport`, `WorkloadDefinition`, `Parameters`, `Workload`, `Job`, `Mode`, `Scope`, `State`, `DeviceView` and `RunView` types.
+`state()` returns `{ devices, run }`. Read these snapshots as telemetry. The package exports `Cluster`, `ClusterOptions`, `RunOptions`, `Invitation`, `ClusterReport`, `WorkloadDefinition`, `Parameters`, `Workload`, `Job`, `Mode`, `Scope`, `State`, `DeviceView`, `RunView`, `ComputeMode`, and `ExecutorInfo` types.
 
 | `DeviceView` fields | Meaning |
 | --- | --- |
 | `id`, `name`, `host`, `online`, `agent` | Session identity, status and browser user agent. |
 | `threads`, `kernels` | Number of available worker threads and advertised workload kinds. |
+| `computeModes`, `computeMode`, `executor`, `computeError` | Supported modes, requested mode reported by the browser, ready executor class, and the most recent executor error. |
+| `gpuSamples` | Accepted workload cost from GPU executors within the current run. |
 | `assigned`, `active`, `current` | Outstanding leases, workers that reported an active slot, and one active task index or `null`. |
 | `samples`, `units`, `rate`, `reissued` | Credited workload cost, accepted units, recent cost per second and reassigned units. |
+| `reissuedCost`, `failures` | Unresolved cost requeued from this device and involuntary disconnects observed during this run. |
 | `rtt`, `bandwidth` | Round-trip milliseconds and estimated upload bytes per second, or `null` before measurement. |
 | `rx`, `tx`, `rxRate`, `txRate` | Run traffic bytes and recent bytes per second, from the coordinator's perspective. |
 
@@ -78,6 +103,7 @@ The JavaScript module exports a default function `(params, index, progress) => r
 | `started`, `elapsedMs` | ISO timestamp and elapsed milliseconds. |
 | `completed`, `total`, `units`, `totalUnits`, `rate` | Accepted versus total cost, unit counts and recent accepted cost per second. |
 | `reissued`, `late`, `rosterChanged` | Reissued and late unit counts and whether eligible peers changed during the run. |
+| `reissuedCost`, `dispatches`, `grain`, `computeMs`, `finalizeMs` | Unresolved cost requeued after loss, issued lease count, lease-size histogram, cumulative execution time of accepted work, and host finalization time. |
 | `digest`, `details` | Successful result digest or `null`, and workload-supplied status or reduction values. |
 
 A successful report contains `{ run, devices }` with the device view at completion.
@@ -95,5 +121,6 @@ The SDK includes the web console. The following loopback endpoints support that 
 | `GET /api/state` | Device and run state. |
 | `GET /api/report` | Completed run report, or `409` if unavailable. |
 | `POST /api/stop?run=<id>` | `204` for the matching run and `409` for a stale or unknown run. |
+| `POST /api/devices/<id>/compute-mode` | Takes JSON `{ mode }` and returns `202` when sent to the browser or `409` when the mode is unavailable. |
 
 [Build a workload](workload.md) · [Architecture and protocol](runtime.md)

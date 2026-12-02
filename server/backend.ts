@@ -1,9 +1,20 @@
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
+import { createServer as createSecureServer } from 'node:https';
+import { isIP } from 'node:net';
 import { networkInterfaces } from 'node:os';
 import { randomBytes } from 'node:crypto';
 import { WebSocket, WebSocketServer } from 'ws';
 import { Coordinator, type Link, type Peer } from '../runtime/coordinator.ts';
-import { PROBE_BYTES, PROBE_MAGIC, PROTOCOL, VERSION, type SlotProgress } from '../runtime/protocol.ts';
+import {
+  isComputeMode,
+  PROBE_BYTES,
+  PROBE_MAGIC,
+  PROTOCOL,
+  VERSION,
+  type ComputeMode,
+  type ExecutorInfo,
+  type SlotProgress,
+} from '../runtime/protocol.ts';
 import { appSocket, type SocketApp } from './socket-app.ts';
 
 export interface Setup {
@@ -21,6 +32,8 @@ export interface BackendContext {
 export interface BackendOptions {
   port?: number;
   bind?: string;
+  tls?: { cert: string | Buffer; key: string | Buffer };
+  inviteHost?: string;
   apps?: readonly SocketApp[];
   /** Custom routes under /api/ require loopback and the host bearer token. */
   handle?: (
@@ -62,7 +75,20 @@ function lanAddresses() {
   }
   return nets.sort((a, b) => rank(a) - rank(b));
 }
+function validAvailability(threads: unknown, kernels: unknown, allowIdle: boolean) {
+  return (
+    typeof threads === 'number' &&
+    Number.isInteger(threads) &&
+    threads >= (allowIdle ? 0 : 1) &&
+    threads <= 4 &&
+    Array.isArray(kernels) &&
+    (threads === 0 || kernels.length > 0) &&
+    kernels.length <= 16 &&
+    kernels.every((k) => typeof k === 'string' && k.length <= 80)
+  );
+}
 function validHello(h: Record<string, unknown>) {
+  const modes = h.computeModes;
   return (
     h.type === 'hello' &&
     h.protocol === PROTOCOL &&
@@ -73,22 +99,44 @@ function validHello(h: Record<string, unknown>) {
     h.name.length <= 64 &&
     typeof h.agent === 'string' &&
     h.agent.length <= 500 &&
-    Number.isInteger(h.threads) &&
-    Number(h.threads) >= 1 &&
-    Number(h.threads) <= 4 &&
-    Array.isArray(h.kernels) &&
-    h.kernels.length > 0 &&
-    h.kernels.length <= 16 &&
-    h.kernels.every((k) => typeof k === 'string' && k.length <= 80)
+    validAvailability(h.threads, h.kernels, modes !== undefined) &&
+    (modes === undefined
+      ? h.computeMode === undefined
+      : Array.isArray(modes) && modes.length >= 1 && modes.length <= 3 &&
+        modes.every(isComputeMode) && new Set(modes).size === modes.length &&
+        isComputeMode(h.computeMode) && modes.includes(h.computeMode))
   );
+}
+function readExecutor(value: unknown): ExecutorInfo | undefined {
+  if (!value || typeof value !== 'object') return;
+  const meta = value as Record<string, unknown>;
+  if (meta.kind === 'cpu') {
+    return { kind: 'cpu', reason: typeof meta.reason === 'string' ? meta.reason.slice(0, 180) : undefined };
+  }
+  if (
+    (meta.kind === 'webgpu' || meta.kind === 'hybrid') &&
+    typeof meta.adapter === 'string' && typeof meta.software === 'boolean'
+  ) {
+    return { kind: meta.kind, adapter: meta.adapter.slice(0, 160), software: meta.software };
+  }
 }
 export async function startBackend({
   port = 4317,
   bind = '0.0.0.0',
+  tls,
+  inviteHost,
   apps = [],
   handle,
   onHostJoin,
 }: BackendOptions = {}) {
+  if (
+    inviteHost !== undefined &&
+    isIP(inviteHost) !== 4 &&
+    !/^(?=.{1,253}$)(?:[a-z\d](?:[a-z\d-]{0,61}[a-z\d])?\.)*[a-z\d](?:[a-z\d-]{0,61}[a-z\d])?$/i.test(inviteHost)
+  ) {
+    throw new Error('The invitation host must be an IPv4 address or DNS hostname');
+  }
+  const scheme = tls ? 'https://' : 'http://';
   const cluster = new Coordinator(),
     hostKey = randomBytes(24).toString('hex'),
     joinKey = randomBytes(12).toString('base64url');
@@ -104,18 +152,20 @@ export async function startBackend({
   let actualPort = port;
   const setup = (): Setup => {
     const nets = bind === '127.0.0.1' ? [] : lanAddresses();
-    const addresses = nets.length ? nets : [{ name: 'Loopback', ip: '127.0.0.1' }];
+    const addresses = inviteHost !== undefined
+      ? [{ name: 'Configured host', ip: inviteHost }]
+      : nets.length ? nets : [{ name: 'Loopback', ip: '127.0.0.1' }];
     return {
       token: hostKey,
       version: VERSION,
       invites: addresses.map((n) => ({
         name: n.name,
-        url: 'http://' + n.ip + ':' + actualPort + '/join#' + joinKey,
+        url: scheme + n.ip + ':' + actualPort + '/join#' + joinKey,
       })),
     };
   };
   const serve = async (req: IncomingMessage, res: ServerResponse) => {
-    const url = URL.parse(req.url ?? '/', 'http://localhost');
+    const url = URL.parse(req.url ?? '/', scheme + 'localhost');
     if (!url) {
       json(res, 400, { error: 'Invalid URL' });
       return;
@@ -154,21 +204,51 @@ export async function startBackend({
         res.writeHead(204).end();
         return;
       }
+      const computeRoute = /^\/api\/devices\/(\d+)\/compute-mode$/.exec(url.pathname);
+      if (computeRoute && req.method === 'POST') {
+        let raw = '';
+        for await (const chunk of req) {
+          raw += chunk;
+          if (raw.length > 1024) {
+            json(res, 413, { error: 'Request too large' });
+            return;
+          }
+        }
+        let mode: unknown;
+        try {
+          mode = JSON.parse(raw)?.mode;
+        } catch {
+          json(res, 400, { error: 'Invalid JSON' });
+          return;
+        }
+        const deviceId = Number(computeRoute[1]);
+        if (!Number.isSafeInteger(deviceId) || deviceId < 1 || !isComputeMode(mode)) {
+          json(res, 400, { error: 'Invalid device or compute mode' });
+          return;
+        }
+        if (!cluster.setComputeMode(deviceId, mode)) {
+          json(res, 409, { error: 'Device is offline or does not support this compute mode' });
+          return;
+        }
+        json(res, 202, { deviceId, mode });
+        return;
+      }
     }
     if (handle && (await handle(req, res, url, { cluster, setup, sendState }))) return;
     if (url.pathname.startsWith('/api/')) json(res, 404, { error: 'Unknown endpoint' });
     else res.writeHead(404).end();
   };
-  const server = createServer((req, res) => {
+  const onRequest = (req: IncomingMessage, res: ServerResponse) => {
     void serve(req, res).catch((error) => {
       console.error('Swarm HTTP request:', error);
       if (res.headersSent) res.destroy();
       else json(res, 500, { error: 'Request failed' });
     });
-  });
+  };
+  const server = tls ? createSecureServer(tls, onRequest) : createServer(onRequest);
   server.on('upgrade', (req, socket, head) => {
     const endpoint = req.url === '/socket' ? wss : mounts.get(req.url ?? '');
-    if (!endpoint || (req.headers.origin && req.headers.origin !== 'http://' + req.headers.host)) {
+    if (!endpoint || (req.headers.origin && req.headers.origin !== scheme + req.headers.host)) {
       socket.destroy();
       return;
     }
@@ -247,6 +327,10 @@ export async function startBackend({
             threads: m.threads,
             agent: m.agent,
             kernels: m.kernels,
+            executor: readExecutor(m.executor),
+            computeModes: m.computeModes,
+            computeMode: m.computeMode,
+            computeError: typeof m.computeError === 'string' ? m.computeError.slice(0, 240) : undefined,
           },
           link,
         );
@@ -259,11 +343,33 @@ export async function startBackend({
         cluster.drop(peer);
         return;
       }
+      if (m.type === 'executor') {
+        if (
+          isComputeMode(m.computeMode) &&
+          peer.info.computeModes?.includes(m.computeMode) &&
+          validAvailability(m.threads, m.kernels, true)
+        ) {
+          cluster.updateCompute(peer, {
+            threads: m.threads,
+            kernels: m.kernels,
+            executor: readExecutor(m.executor),
+            computeMode: m.computeMode,
+            computeError: typeof m.computeError === 'string' ? m.computeError.slice(0, 240) : undefined,
+          });
+        }
+        return;
+      }
+      if (m.type === 'release' && peer.info.computeModes) {
+        if (Number.isSafeInteger(m.run) && Number.isSafeInteger(m.task) && Number.isSafeInteger(m.lease)) {
+          cluster.release(peer, m.run, m.task, m.lease);
+        }
+        return;
+      }
       if (
         m.type === 'pong' &&
         m.at === pingAt &&
         Array.isArray(m.slots) &&
-        m.slots.length <= peer.threads
+        m.slots.length <= (peer.info.computeModes ? 5 : peer.threads)
       ) {
         const valid = m.slots.every(
           (s: SlotProgress) =>
@@ -287,10 +393,10 @@ export async function startBackend({
       }
     });
     ws.on('error', () => ws.terminate());
-    ws.on('close', () => {
+    ws.on('close', (code) => {
       clearTimeout(deadline);
       clearInterval(heartbeat);
-      if (peer?.link === link) cluster.drop(peer);
+      if (peer?.link === link) cluster.drop(peer, code);
     });
   });
   function sendState() {
@@ -316,11 +422,12 @@ export async function startBackend({
   actualPort = (server.address() as { port: number }).port;
   return {
     cluster,
+    setComputeMode: (deviceId: number, mode: ComputeMode) => cluster.setComputeMode(deviceId, mode),
     port: actualPort,
     setup: setup(),
     getSetup: setup,
     sendState,
-    url: 'http://127.0.0.1:' + actualPort,
+    url: scheme + '127.0.0.1:' + actualPort,
     async close() {
       clearInterval(broadcast);
       for (const endpoint of [wss, ...mounts.values()]) {

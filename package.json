@@ -1,6 +1,6 @@
 {
   "name": "@computerization/swarm",
-  "version": "0.1.0",
+  "version": "0.2.0-rc1",
   "description": "An open-source, developer-friendly distributed computing SDK that turns multiple devices into one temporary computing cluster.",
   "type": "module",
   "private": true,
@@ -31,6 +31,7 @@
     "@types/node": "24.19.4",
     "@types/qrcode": "1.5.6",
     "@types/ws": "8.18.2",
+    "@webgpu/types": "0.1.74",
     "typescript": "5.9.3"
   }
 }

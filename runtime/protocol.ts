@@ -1,7 +1,7 @@
 import manifest from '../package.json' with { type: 'json' };
 
 export const VERSION = manifest.version;
-export { PROTOCOL, MAGIC, HEADER, PROBE_BYTES, PROBE_MAGIC } from './wire.ts';
+export { PROTOCOL, MAGIC, HEADER, MAX_PAYLOAD, PROBE_BYTES, PROBE_MAGIC } from './wire.ts';
 
 export interface Job {
   kind: string;
@@ -10,9 +10,21 @@ export interface Job {
 export interface Unit {
   task: number;
   lease: number;
+  count?: number;
 }
-export type Mode = 'round-robin' | 'adaptive';
+export type Mode = 'round-robin' | 'adaptive' | 'elastic';
 export type Scope = 'all' | 'host';
+export type ComputeMode = 'device' | 'cpu' | 'webgpu';
+export type WorkerExecutor =
+  | { kind: 'cpu'; reason?: string }
+  | { kind: 'webgpu'; adapter: string; software: boolean };
+export type ExecutorInfo =
+  | WorkerExecutor
+  | { kind: 'hybrid'; adapter: string; software: boolean };
+
+export function isComputeMode(value: unknown): value is ComputeMode {
+  return value === 'device' || value === 'cpu' || value === 'webgpu';
+}
 
 export interface DeviceView {
   id: number;
@@ -22,8 +34,13 @@ export interface DeviceView {
   threads: number;
   agent: string;
   kernels: string[];
+  executor?: ExecutorInfo;
+  computeModes?: ComputeMode[];
+  computeMode?: ComputeMode;
+  computeError?: string;
   assigned: number;
   samples: number;
+  gpuSamples?: number;
   units: number;
   rate: number;
   rtt: number | null;
@@ -31,6 +48,8 @@ export interface DeviceView {
   txRate: number;
   bandwidth: number | null;
   reissued: number;
+  reissuedCost: number;
+  failures: number;
   rx: number;
   tx: number;
   active: number;
@@ -52,6 +71,11 @@ export interface RunView {
   totalUnits: number;
   rate: number;
   reissued: number;
+  reissuedCost: number;
+  dispatches: number;
+  grain: Record<string, number>;
+  computeMs: number;
+  finalizeMs: number;
   late: number;
   digest: string | null;
   details: Record<string, number | string>;
@@ -63,6 +87,7 @@ export interface State {
 }
 export type ServerMessage =
   | { type: 'welcome'; id: number }
+  | { type: 'compute-mode'; mode: ComputeMode }
   | { type: 'work'; run: number; job: Job; units: Unit[] }
   | { type: 'cancel' }
   | { type: 'state'; state: State }
@@ -77,6 +102,10 @@ export interface Hello {
   threads: number;
   agent: string;
   kernels: string[];
+  executor?: ExecutorInfo;
+  computeModes?: ComputeMode[];
+  computeMode?: ComputeMode;
+  computeError?: string;
 }
 export interface SlotProgress {
   task: number;

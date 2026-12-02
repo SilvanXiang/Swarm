@@ -2,6 +2,7 @@ name: Test Swarm SDK
 on:
   push:
     branches: [main]
+    tags: ['v*']
   pull_request:
 
 permissions:

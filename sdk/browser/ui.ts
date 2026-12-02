@@ -1,5 +1,5 @@
 import { BrowserClient } from './client.ts';
-import type { Job, State } from '../../runtime/protocol.ts';
+import type { ComputeMode, Job, State } from '../../runtime/protocol.ts';
 
 interface ListedWorkload {
   kind: string;
@@ -7,12 +7,16 @@ interface ListedWorkload {
   params: Job['params'];
 }
 
+const computeModes: ComputeMode[] = ['cpu'];
 const client = new BrowserClient({
+  computeModes,
   createWorker: () => new Worker(new URL('./worker.js', import.meta.url), { type: 'module' }),
   async loadWorkerInit() {
     const response = await fetch('/sdk/kernels.json');
     if (!response.ok) throw new Error('Unable to load browser kernels');
-    return response.json() as Promise<{ kinds: string[] }>;
+    const manifest = await response.json() as { kinds: string[]; gpuKinds: string[] };
+    if (manifest.gpuKinds.length) computeModes.push('device', 'webgpu');
+    return manifest;
   },
 });
 

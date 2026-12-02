@@ -1,18 +1,22 @@
 import { readFile } from 'node:fs/promises';
 import QRCode from 'qrcode';
-import { json, startBackend } from '../server/backend.ts';
+import { json, startBackend, type BackendOptions } from '../server/backend.ts';
 import {
-  HEADER,
+  MAX_PAYLOAD,
+  type ComputeMode,
   type Job,
   type Mode,
   type Scope,
   type State,
   type RunView,
   type DeviceView,
+  type ExecutorInfo,
 } from '../runtime/protocol.ts';
-import type { Workload } from '../runtime/workload.ts';
+import type { UnitCost, Workload, WorkloadRange } from '../runtime/workload.ts';
 
-export type { Job, Mode, Scope, State, RunView, DeviceView, Workload };
+export type {
+  ComputeMode, ExecutorInfo, Job, Mode, Scope, State, RunView, DeviceView, Workload, WorkloadRange, UnitCost,
+};
 export type Parameters = Job['params'];
 
 export interface WorkloadDefinition {
@@ -20,11 +24,14 @@ export interface WorkloadDefinition {
   label: string;
   defaults: Parameters;
   workerFile: string | URL;
+  gpuWorkerFile?: string | URL;
   create(params: Parameters): Workload;
 }
 export interface ClusterOptions {
   port?: number;
   bind?: '127.0.0.1' | '0.0.0.0';
+  tls?: BackendOptions['tls'];
+  inviteHost?: string;
   workloads: readonly WorkloadDefinition[];
 }
 export interface RunOptions {
@@ -47,6 +54,7 @@ export interface Cluster {
   state(): State;
   start(kind: string, params?: Parameters, options?: RunOptions): number;
   stop(runId: number): boolean;
+  setComputeMode(deviceId: number, mode: ComputeMode): boolean;
   report(): ClusterReport | null;
   close(): Promise<void>;
 }
@@ -56,7 +64,6 @@ export function defineWorkload(definition: WorkloadDefinition): WorkloadDefiniti
 }
 
 const validKind = /^[A-Za-z0-9][A-Za-z0-9._/-]{0,79}$/;
-const maxPacket = 64 * 1024;
 const browserRoot = new URL('./browser/', import.meta.url);
 const browserFiles = new Set(['ui.js', 'client.js', 'worker.js', 'ui.css']);
 const wireUrl = new URL('../runtime/wire.js', import.meta.url);
@@ -108,12 +115,13 @@ function boundedWorkload(definition: WorkloadDefinition, params: Parameters): Wo
         unit.cost <= 0 ||
         !Number.isInteger(unit.bytes) ||
         unit.bytes < 0 ||
-        unit.bytes > maxPacket - HEADER
+        unit.bytes > MAX_PAYLOAD
       ) {
         throw new RangeError('Invalid cost or payload size for unit ' + index);
       }
       return unit;
     },
+    range: workload.range,
     merge: (index, payload, device) => workload.merge(index, payload, device),
     finish: () => workload.finish(),
     details: () => workload.details(),
@@ -123,6 +131,8 @@ function boundedWorkload(definition: WorkloadDefinition, params: Parameters): Wo
 export async function createCluster({
   port = 4317,
   bind = '0.0.0.0',
+  tls,
+  inviteHost,
   workloads,
 }: ClusterOptions): Promise<Cluster> {
   if (!Number.isInteger(port) || port < 0 || port > 65535) throw new RangeError('Port must be 0–65535');
@@ -132,6 +142,7 @@ export async function createCluster({
   }
   const registry = new Map<string, WorkloadDefinition>();
   const kernels = new Map<string, Uint8Array>();
+  const gpuKinds: string[] = [];
   for (const workload of workloads as readonly WorkloadDefinition[]) {
     if (
       typeof workload.kind !== 'string' ||
@@ -148,6 +159,13 @@ export async function createCluster({
       '/sdk/kernel/' + encodeURIComponent(workload.kind) + '.js',
       await readFile(workload.workerFile),
     );
+    if (workload.gpuWorkerFile !== undefined) {
+      kernels.set(
+        '/sdk/gpu-kernel/' + encodeURIComponent(workload.kind) + '.js',
+        await readFile(workload.gpuWorkerFile),
+      );
+      gpuKinds.push(workload.kind);
+    }
   }
   const descriptors = [...registry.values()].map(({ kind, label, defaults }) => ({
     kind,
@@ -159,6 +177,8 @@ export async function createCluster({
   const backend = await startBackend({
     port,
     bind,
+    tls,
+    inviteHost,
     async handle(req, res, url, context) {
       const path = url.pathname;
       if (req.method === 'GET') {
@@ -194,7 +214,7 @@ export async function createCluster({
           return true;
         }
         if (path === '/sdk/kernels.json') {
-          json(res, 200, { kinds });
+          json(res, 200, { kinds, gpuKinds });
           return true;
         }
         if (path === '/api/workloads') {
@@ -242,7 +262,7 @@ export async function createCluster({
   ) {
     const definition = registry.get(kind);
     if (!definition) throw new TypeError('Unknown workload: ' + kind);
-    if (!['adaptive', 'round-robin'].includes(mode) || !['all', 'host'].includes(scope)) {
+    if (!['adaptive', 'round-robin', 'elastic'].includes(mode) || !['all', 'host'].includes(scope)) {
       throw new TypeError('Invalid scheduler mode or scope');
     }
     const id = backend.cluster.start(
@@ -264,6 +284,7 @@ export async function createCluster({
       return QRCode.toString(invite.url, { type: 'svg' });
     },
     state: () => backend.cluster.state(),
+    setComputeMode: backend.setComputeMode,
     start,
     stop(runId) {
       const matched = backend.cluster.stop(runId);

@@ -1,7 +1,10 @@
 import {
   HEADER,
   MAGIC,
+  MAX_PAYLOAD,
+  type ComputeMode,
   type DeviceView,
+  type ExecutorInfo,
   type Job,
   type Mode,
   type RunView,
@@ -11,8 +14,10 @@ import {
   type State,
   type Unit,
 } from './protocol.ts';
-import type { Workload } from './workload.ts';
+import { RESULT_GPU_FLAG, RESULT_TIME_MASK } from './wire.ts';
+import type { UnitCost, Workload } from './workload.ts';
 import { Scheduler, type Candidate } from './scheduler.ts';
+import { chooseGrain, type Grain, type GrainCandidate } from './granularity.ts';
 
 export interface Link {
   send(message: ServerMessage): void;
@@ -25,10 +30,14 @@ export interface Registration {
   threads: number;
   agent: string;
   kernels: string[];
+  executor?: ExecutorInfo;
+  computeModes?: ComputeMode[];
+  computeMode?: ComputeMode;
+  computeError?: string;
 }
 interface Lease {
   token: number;
-  cost: number;
+  grain: Grain;
   seen: number;
   row: number;
   active: boolean;
@@ -50,14 +59,21 @@ class Meter {
     return total / 5;
   }
 }
-export class Peer implements Candidate {
+export class Peer implements Candidate, GrainCandidate {
   id: number;
   info: Registration;
   link: Link | null;
   leases = new Map<number, Lease>();
   samples = 0;
+  gpuSamples = 0;
   units = 0;
   reissued = 0;
+  reissuedCost = 0;
+  failures = 0;
+  connectedAt: number;
+  connectedMs = 0;
+  previousConnectedMs = 0;
+  outstandingBytes = 0;
   rx = 0;
   tx = 0;
   baseRx = 0;
@@ -77,7 +93,7 @@ export class Peer implements Candidate {
     this.id = id;
     this.info = info;
     this.link = link;
-    this.lastSeen = this.lastProgress = now;
+    this.lastSeen = this.lastProgress = this.connectedAt = now;
   }
   get threads() {
     return this.info.threads;
@@ -94,17 +110,21 @@ export class Peer implements Candidate {
       this.txMeter.add(now, bytes);
     }
   }
-  reset() {
+  reset(now: number) {
     this.samples = this.units = this.reissued = this.outstandingCost = this.active = 0;
+    this.gpuSamples = 0;
     this.current = null;
     this.baseRx = this.rx;
     this.baseTx = this.tx;
     this.sampleMeter = new Meter();
     this.speed = null;
+    this.reissuedCost = this.failures = this.outstandingBytes = 0;
+    this.connectedMs = this.previousConnectedMs = 0;
+    this.connectedAt = now;
   }
   clearLeases() {
     this.leases.clear();
-    this.outstandingCost = this.active = 0;
+    this.outstandingCost = this.outstandingBytes = this.active = 0;
     this.current = null;
   }
   view(now: number): DeviceView {
@@ -115,12 +135,19 @@ export class Peer implements Candidate {
       online: !!this.link,
       threads: this.threads,
       kernels: this.info.kernels,
+      executor: this.info.executor,
+      computeModes: this.info.computeModes,
+      computeMode: this.info.computeMode,
+      computeError: this.info.computeError,
       agent: this.info.agent,
       assigned: this.outstanding,
       units: this.units,
       samples: this.samples,
+      gpuSamples: this.gpuSamples,
       rate: this.sampleMeter.rate(now),
       reissued: this.reissued,
+      reissuedCost: this.reissuedCost,
+      failures: this.failures,
       rtt: this.rtt,
       bandwidth: this.bandwidth === null ? null : this.bandwidth * 1000,
       rx: this.rx - this.baseRx,
@@ -142,6 +169,11 @@ export interface ActiveRun {
   units: number;
   completed: number;
   reissued: number;
+  reissuedCost: number;
+  dispatches: number;
+  grain: Record<string, number>;
+  computeMs: number;
+  finalizeMs: number;
   late: number;
   start: number;
   started: string;
@@ -167,7 +199,11 @@ export class Coordinator {
     this.clock = clock;
   }
   private eligible(p: Peer, run: ActiveRun) {
-    return p.info.kernels.includes(run.workload.job.kind) && (run.scope === 'all' || p.info.host);
+    return (
+      p.threads > 0 &&
+      p.info.kernels.includes(run.workload.job.kind) &&
+      (run.scope === 'all' || p.info.host)
+    );
   }
   join(info: Registration, link: Link) {
     let p = this.peers.get(info.identity);
@@ -175,7 +211,7 @@ export class Coordinator {
       if (p.link) this.drop(p, 4009, 'Session moved to another tab');
       p.info = info;
       p.link = link;
-      p.lastSeen = p.lastProgress = this.clock();
+      p.lastSeen = p.lastProgress = p.connectedAt = this.clock();
       p.speed = null;
     } else {
       p = new Peer(info.host ? 1 : this.nextId++, info, link, this.clock());
@@ -191,23 +227,61 @@ export class Coordinator {
     if (!link) return;
     p.link = null;
     const run = this.run;
-    if (run && run.end === null && this.eligible(p, run)) {
+    if (run && run.end === null && (p.outstanding || this.eligible(p, run))) {
       run.rosterChanged = true;
-      run.reissued += p.outstanding;
-      p.reissued += p.outstanding;
-      for (const task of p.leases.keys()) run.returned.push(task);
+      p.previousConnectedMs += this.clock() - p.connectedAt;
+      if (code !== 1000 && code !== 4009) p.failures++;
+      for (const [task, lease] of p.leases) this.returnLease(run, p, task, lease);
     }
     p.clearLeases();
     link.close(code, reason);
     this.requestPump();
   }
+  setComputeMode(deviceId: number, mode: ComputeMode) {
+    const peer = [...this.peers.values()].find((p) => p.id === deviceId);
+    if (!peer?.link || !peer.info.computeModes?.includes(mode)) return false;
+    peer.link.send({ type: 'compute-mode', mode });
+    return true;
+  }
+  updateCompute(
+    p: Peer,
+    status: Pick<Registration, 'threads' | 'kernels' | 'executor' | 'computeMode' | 'computeError'>,
+  ) {
+    const run = this.run;
+    const wasEligible = run?.end === null && this.eligible(p, run);
+    Object.assign(p.info, status);
+    if (run?.end === null && this.eligible(p, run) !== wasEligible) run.rosterChanged = true;
+    this.requestPump();
+  }
+  private returnLease(run: ActiveRun, p: Peer, task: number, { grain, active }: Lease) {
+    p.leases.delete(task);
+    p.outstandingCost -= grain.cost;
+    p.outstandingBytes -= grain.bytes + HEADER;
+    if (p.current === task) p.current = null;
+    if (active) p.active = Math.max(0, p.active - 1);
+    if (!p.outstanding) p.active = 0;
+    run.reissued += grain.count;
+    p.reissued += grain.count;
+    run.reissuedCost += grain.cost;
+    p.reissuedCost += grain.cost;
+    for (let i = grain.count - 1; i >= 0; i--) run.returned.push(task + i);
+  }
+  release(p: Peer, runId: number, task: number, token: number) {
+    const run = this.run, lease = p.leases.get(task);
+    if (!run || run.id !== runId || run.end !== null || lease?.token !== token) return;
+    this.returnLease(run, p, task, lease);
+    this.requestPump();
+  }
   start(workload: Workload, mode: Mode, scope: Scope) {
     if (this.run && this.run.end === null) throw new Error('A job is already running');
     const ready = [...this.peers.values()].some(
-      (p) => p.link && p.info.kernels.includes(workload.job.kind) && (scope === 'all' || p.info.host),
+      (p) =>
+        p.link && p.threads > 0 && p.info.kernels.includes(workload.job.kind) &&
+        (scope === 'all' || p.info.host),
     );
     if (!ready) throw new Error('No compatible worker is connected');
-    for (const p of this.peers.values()) p.reset();
+    const start = this.clock();
+    for (const p of this.peers.values()) p.reset(start);
     this.scheduler.cursor = 0;
     this.run = {
       id: ++this.runSeq,
@@ -219,8 +293,13 @@ export class Coordinator {
       units: 0,
       completed: 0,
       reissued: 0,
+      reissuedCost: 0,
+      dispatches: 0,
+      grain: {},
+      computeMs: 0,
+      finalizeMs: 0,
       late: 0,
-      start: this.clock(),
+      start,
       started: new Date().toISOString(),
       end: null,
       stopped: false,
@@ -263,37 +342,76 @@ export class Coordinator {
       this.pump();
     });
   }
+  private feasibleGrains(r: ActiveRun, first: number): Grain[] {
+    const atomic = r.workload.unit(first);
+    const choices: Grain[] = [{ ...atomic, count: 1 }];
+    const range = r.workload.range;
+    if (r.mode !== 'elastic' || !range) return choices;
+    const limit = range.maxUnits(first);
+    if (!Number.isSafeInteger(limit) || limit < 1) throw new Error('Invalid workload range limit');
+    let max = Math.min(64, limit, r.workload.count - first);
+    if (r.returned.length) {
+      let contiguous = 1;
+      while (contiguous < max && r.returned.at(-contiguous - 1) === first + contiguous) contiguous++;
+      max = contiguous;
+    }
+    for (let count = Math.min(2, max); count > 1; count = Math.min(count * 2, max)) {
+      const choice: UnitCost = range.measure(first, count);
+      if (
+        !Number.isFinite(choice.cost) ||
+        choice.cost <= 0 ||
+        !Number.isInteger(choice.bytes) ||
+        choice.bytes < 0
+      ) {
+        throw new Error('Invalid workload range estimate');
+      }
+      if (choice.bytes <= MAX_PAYLOAD) choices.push({ ...choice, count });
+      if (count === max) break;
+    }
+    return choices;
+  }
   pump() {
     const r = this.run;
     if (!r || r.end !== null) return;
     const peers = [...this.peers.values()].filter((p) => p.link && this.eligible(p, r));
     const batches = new Map<Peer, Unit[]>();
     const now = this.clock();
+    for (const p of peers) p.connectedMs = p.previousConnectedMs + now - p.connectedAt;
     while (r.returned.length || r.next < r.workload.count) {
       const id = r.returned.at(-1) ?? r.next;
-      let unit: ReturnType<Workload['unit']>;
+      let choices: Grain[];
       try {
-        unit = r.workload.unit(id);
+        choices = this.feasibleGrains(r, id);
       } catch (error) {
         this.workloadError(r, 'unit', error);
         return;
       }
-      const { cost, bytes } = unit;
-      const k = this.scheduler.choose(r.mode, peers, cost, bytes, r.workload.count - r.units);
+      const atomic = choices[0];
+      const remaining = r.workload.count - r.units;
+      const decision = r.mode === 'elastic' ? chooseGrain(peers, choices, remaining) : null;
+      const k =
+        r.mode === 'elastic'
+          ? (decision?.node ?? -1)
+          : this.scheduler.choose(r.mode, peers, atomic.cost, atomic.bytes, remaining);
       if (k < 0) break;
-      if (r.returned.length) r.returned.pop();
-      else r.next++;
+      const grain = decision ? choices.find((q) => q.count === decision.count)! : atomic;
+      const { count, cost, bytes } = grain;
+      if (r.returned.length) r.returned.length -= count;
+      else r.next += count;
       const p = peers[k],
         token = ++this.leaseSeq;
       if (!p.outstanding) p.lastProgress = now;
-      p.leases.set(id, { token, cost, seen: now, row: -1, active: false });
+      p.leases.set(id, { token, grain, seen: now, row: -1, active: false });
       p.outstandingCost += cost;
+      p.outstandingBytes += bytes + HEADER;
+      r.dispatches++;
+      r.grain[count] = (r.grain[count] ?? 0) + 1;
       let batch = batches.get(p);
       if (!batch) {
         batch = [];
         batches.set(p, batch);
       }
-      batch.push({ task: id, lease: token });
+      batch.push(count === 1 ? { task: id, lease: token } : { task: id, lease: token, count });
     }
     for (const [p, units] of batches)
       p.link!.send({ type: 'work', run: r.id, job: r.workload.job, units });
@@ -311,12 +429,15 @@ export class Coordinator {
       r.late++;
       return;
     }
-    let unit: ReturnType<Workload['unit']>;
+    const { count, cost, bytes } = lease.grain;
     let valid: boolean;
     const payload = new DataView(data.buffer, data.byteOffset + HEADER, data.byteLength - HEADER);
     try {
-      unit = r.workload.unit(task);
-      valid = payload.byteLength === unit.bytes && r.workload.merge(task, payload, p.id);
+      valid =
+        payload.byteLength === bytes &&
+        (count === 1
+          ? r.workload.merge(task, payload, p.id)
+          : r.workload.range!.merge(task, count, payload, p.id));
     } catch (error) {
       this.workloadError(r, 'result reduction', error);
       return;
@@ -325,17 +446,21 @@ export class Coordinator {
       this.drop(p, 4003, 'Invalid workload result');
       return;
     }
+    const timing = data.getUint32(16, true);
     const now = this.clock(),
-      ms = Math.max(0.01, data.getUint32(16, true) / 1000);
+      ms = Math.max(0.01, (timing & RESULT_TIME_MASK) / 1000);
     p.lastProgress = now;
-    p.speed = smooth(p.speed, unit.cost / ms);
+    p.speed = smooth(p.speed, cost / ms);
     p.leases.delete(task);
-    p.outstandingCost -= unit.cost;
-    p.units++;
-    p.samples += unit.cost;
-    p.sampleMeter.add(now, unit.cost);
-    r.units++;
-    r.completed += unit.cost;
+    p.outstandingCost -= cost;
+    p.outstandingBytes -= bytes + HEADER;
+    p.units += count;
+    p.samples += cost;
+    if ((timing & RESULT_GPU_FLAG) !== 0) p.gpuSamples += cost;
+    p.sampleMeter.add(now, cost);
+    r.units += count;
+    r.completed += cost;
+    r.computeMs += ms;
     if (p.current === task) p.current = null;
     if (!p.outstanding) p.active = 0;
     if (r.units === r.workload.count) {
@@ -346,6 +471,7 @@ export class Coordinator {
         return;
       }
       r.end = this.clock();
+      r.finalizeMs = r.end - now;
       r.finalDevices = [...this.peers.values()].map((q) => q.view(r.end!));
     } else this.requestPump();
   }
@@ -410,6 +536,11 @@ export class Coordinator {
       totalUnits: r.workload.count,
       rate: r.stopped || r.error ? 0 : devices.reduce((s, p) => s + p.rate, 0),
       reissued: r.reissued,
+      reissuedCost: r.reissuedCost,
+      dispatches: r.dispatches,
+      grain: { ...r.grain },
+      computeMs: r.computeMs,
+      finalizeMs: r.finalizeMs,
       late: r.late,
       digest: r.digest,
       details,

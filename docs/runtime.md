@@ -32,7 +32,9 @@ flowchart LR
 5. Closing or leaving a browser releases its unfinished leases. Heartbeats run every two seconds. After six seconds without a message, or 20 seconds without progress on outstanding work, the coordinator reclaims affected leases. A replacement lease receives a new token.
 6. Accepted units are credited once per run. At completion the reducer finalizes output and returns a digest. Cancelling a run releases its leases. The coordinator retains the current run in memory until a new one starts.
 
-The protocol uses ordinary LAN HTTP and WebSockets. Host actions are restricted to the host console or its Node.js program. The join key is intended for invited devices on a trusted local network. Worker participants are trusted to run the supplied kernel and produce valid results. Restarting the coordinator ends its in-memory session.
+The protocol uses LAN HTTP and WebSockets, or HTTPS and WSS when configured. Host actions are restricted to the loopback console or its Node.js program. The join key is intended for invited devices on a trusted local network. Worker participants are trusted to run the supplied kernel and produce valid results. Restarting the coordinator ends its in-memory session.
+
+Browser sessions advertise their supported compute modes and update their ready worker capacity on the existing connection. When a worker fails or a mode change leaves queued work without a compatible worker, the browser can return individual leases. The coordinator verifies the sending session, run, task and lease token before requeuing. Other workers can finish their leases. A worker removed by a requested mode change can complete its current task before it is stopped.
 
 ### Result envelope
 
@@ -44,7 +46,7 @@ The result envelope is five little-endian 32-bit words, followed by workload-def
 | 1 | Run ID. |
 | 2 | Task index. |
 | 3 | Lease token. |
-| 4 | Worker execution time in microseconds. |
+| 4 | Worker execution time in microseconds in the lower 31 bits. The top bit identifies GPU execution. |
 
 The [custom workload tutorial](workload.md) demonstrates the supported workload interface. It uses the SDK to build the envelope and only implements the application payload.
 
@@ -53,3 +55,7 @@ The [custom workload tutorial](workload.md) demonstrates the supported workload 
 Fixed round robin walks eligible devices and uses a fixed queue per worker thread. Adaptive mode estimates device availability and transport time from accepted work, thread count, latency and an upload probe. Both schedulers process the same deterministic set of units. A task's cost is workload-defined and can represent pixels, points or terms.
 
 Dashboard throughput measures accepted work over a recent time window. Traffic counters cover WebSocket application messages. Asset downloads use HTTP. Reissued units may have been queued or partially executed before recovery.
+
+Elastic scheduling compares legal contiguous ranges by predicted completion time per unit of useful work. The estimate includes each worker's measured rate, upload bandwidth, RTT, queued bytes and recent involuntary disconnects. It keeps calibration and tail leases small. On loss, it returns revoked ranges to the atomic queue so they may use a different grain on retry. Reissued cost counts all unresolved work in those leases. It is an upper bound on executed work lost in each attempt.
+
+Protocol version 3 supports explicit lease counts and GPU result attribution. Refresh workers when changing coordinator versions. Worker kernels, reducers, transport and the scheduling policy have independent interfaces, which provide places to add other executors and transports as they are validated.
