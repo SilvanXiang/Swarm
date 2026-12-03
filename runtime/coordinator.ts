@@ -342,8 +342,7 @@ export class Coordinator {
       this.pump();
     });
   }
-  private feasibleGrains(r: ActiveRun, first: number): Grain[] {
-    const atomic = r.workload.unit(first);
+  private feasibleGrains(r: ActiveRun, first: number, atomic: UnitCost): Grain[] {
     const choices: Grain[] = [{ ...atomic, count: 1 }];
     const range = r.workload.range;
     if (r.mode !== 'elastic' || !range) return choices;
@@ -376,12 +375,39 @@ export class Coordinator {
     const peers = [...this.peers.values()].filter((p) => p.link && this.eligible(p, r));
     const batches = new Map<Peer, Unit[]>();
     const now = this.clock();
+    let skippedSpans = 0;
     for (const p of peers) p.connectedMs = p.previousConnectedMs + now - p.connectedAt;
     while (r.returned.length || r.next < r.workload.count) {
       const id = r.returned.at(-1) ?? r.next;
       let choices: Grain[];
       try {
-        choices = this.feasibleGrains(r, id);
+        const plan = r.workload.plan;
+        if (plan && !plan.ready(id)) break;
+        const atomic = r.workload.unit(id);
+        if (plan && atomic.cost === 0) {
+          const span = plan.skip?.(id) ?? 1;
+          if (!Number.isSafeInteger(span) || span < 1 || span > r.workload.count - id)
+            throw new Error('Invalid zero-cost work span');
+          let skipped = span;
+          if (r.returned.length) {
+            skipped = 1;
+            while (skipped < span && r.returned.at(-skipped - 1) === id + skipped) skipped++;
+            r.returned.length -= skipped;
+          } else {
+            r.next += skipped;
+          }
+          r.units += skipped;
+          if (r.units === r.workload.count) {
+            this.finalize(r, this.clock());
+            break;
+          }
+          if (++skippedSpans === 1024) {
+            this.requestPump();
+            break;
+          }
+          continue;
+        }
+        choices = this.feasibleGrains(r, id, atomic);
       } catch (error) {
         this.workloadError(r, 'unit', error);
         return;
@@ -396,6 +422,15 @@ export class Coordinator {
       if (k < 0) break;
       const grain = decision ? choices.find((q) => q.count === decision.count)! : atomic;
       const { count, cost, bytes } = grain;
+      let input: string | undefined;
+      try {
+        input = r.workload.plan?.input(id, count);
+        if (input !== undefined && (typeof input !== 'string' || Buffer.byteLength(input, 'utf8') > 256))
+          throw new Error('Lease input must be at most 256 UTF-8 bytes');
+      } catch (error) {
+        this.workloadError(r, 'unit input', error);
+        return;
+      }
       if (r.returned.length) r.returned.length -= count;
       else r.next += count;
       const p = peers[k],
@@ -411,7 +446,12 @@ export class Coordinator {
         batch = [];
         batches.set(p, batch);
       }
-      batch.push(count === 1 ? { task: id, lease: token } : { task: id, lease: token, count });
+      batch.push({
+        task: id,
+        lease: token,
+        ...(count === 1 ? {} : { count }),
+        ...(input === undefined ? {} : { input }),
+      });
     }
     for (const [p, units] of batches)
       p.link!.send({ type: 'work', run: r.id, job: r.workload.job, units });
@@ -463,17 +503,20 @@ export class Coordinator {
     r.computeMs += ms;
     if (p.current === task) p.current = null;
     if (!p.outstanding) p.active = 0;
-    if (r.units === r.workload.count) {
-      try {
-        r.digest = r.workload.finish();
-      } catch (error) {
-        this.workloadError(r, 'finalization', error);
-        return;
-      }
-      r.end = this.clock();
-      r.finalizeMs = r.end - now;
-      r.finalDevices = [...this.peers.values()].map((q) => q.view(r.end!));
-    } else this.requestPump();
+    if (r.units === r.workload.count) this.finalize(r, now);
+    else this.requestPump();
+  }
+  private finalize(run: ActiveRun, now: number) {
+    try {
+      run.digest = run.workload.finish();
+    } catch (error) {
+      this.workloadError(run, 'finalization', error);
+      return;
+    }
+    const end = this.clock();
+    run.end = end;
+    run.finalizeMs = end - now;
+    run.finalDevices = [...this.peers.values()].map((peer) => peer.view(end));
   }
   progress(p: Peer, slots: SlotProgress[]) {
     const now = this.clock();

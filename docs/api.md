@@ -67,9 +67,10 @@ A reducer lives for one run and implements the following contract.
 | --- | --- |
 | `job` | `{ kind, params }` sent to workers. Use the registered identifier and the validated computation parameters. |
 | `count` | Number of indexed work units, from one to 4,294,967,295. Indexes run from zero through `count - 1`. |
-| `totalCost` | Total useful work across units, as a positive finite number. It is the denominator for displayed progress. |
-| `unit(index)` | Returns `{ cost, bytes }` for the indexed unit. Cost is positive and finite. Declare the exact payload length as an integer between zero and 65,516 bytes. |
+| `totalCost` | Total useful work across fixed units, or the work budget for a planned run. Use a positive finite number. |
+| `unit(index)` | Returns `{ cost, bytes }` for the indexed unit. Cost is finite and positive. A planned unit may have zero cost once ready. Declare the exact payload length as an integer between zero and 65,516 bytes. |
 | `range?` | Optional `WorkloadRange` codec for contiguous atomic units. Fixed modes continue using `unit` and `merge`. |
+| `plan?` | Optional `WorkloadPlan` for dispatch prerequisites and small lease inputs. |
 | `merge(index, payload, device)` | Validates the `DataView` payload, then reduces it. Return `false` to reject it and leave reducer state intact. The coordinator supplies the numeric device ID. |
 | `finish()` | Finalizes accepted results and returns a reproducibility digest string. |
 | `details()` | Returns a small object of numbers and strings for the console and API state. |
@@ -80,9 +81,13 @@ For GPU execution, write a `gpuWorkerFile` default export in the form `(device) 
 
 For an elastic codec, `range.maxUnits(first)` returns the largest legal prefix, `range.measure(first, count)` returns useful cost and exact aggregate payload bytes, and `range.merge(first, count, payload, device)` validates and reduces the whole range. The SDK passes the atomic count to the worker as its fourth parameter, with `1` for ordinary tasks. An aggregate must account for exactly the same atoms as the single-unit path. The scheduler can cap its choice at 64 atoms per lease and at the same per-message payload limit. Workloads without a range codec can use elastic peer selection with single-unit leases.
 
+A plan's `ready(index)` can wait for earlier accepted results before the next unit is considered. Place prerequisites before the units that depend on them. A ready zero-cost unit resolves on the coordinator without a lease or a call to `merge`. Optional `skip(index)` can return the length of a contiguous ready, zero-cost span. With an elastic codec, `range.maxUnits(first)` must only include units that are ready and have positive cost.
+
+The coordinator calls `plan.input(index, count)` for each issued lease, including retries. Return a string of up to 256 UTF-8 bytes or `undefined`. CPU and GPU kernels receive the string as a fifth argument when supplied. Keep planning and inputs deterministic for a given range as results arrive and leases are retried. For a planned run, `run.units` counts resolved units and `run.completed` counts accepted work cost. A successful run can finish below its work budget. Binary result-packet limits are unchanged.
+
 ## State and reporting
 
-`state()` returns `{ devices, run }`. Read these snapshots as telemetry. The package exports `Cluster`, `ClusterOptions`, `RunOptions`, `Invitation`, `ClusterReport`, `WorkloadDefinition`, `Parameters`, `Workload`, `Job`, `Mode`, `Scope`, `State`, `DeviceView`, `RunView`, `ComputeMode`, and `ExecutorInfo` types.
+`state()` returns `{ devices, run }`. Read these snapshots as telemetry. The package exports `Cluster`, `ClusterOptions`, `RunOptions`, `Invitation`, `ClusterReport`, `WorkloadDefinition`, `Parameters`, `Workload`, `WorkloadPlan`, `Job`, `Mode`, `Scope`, `State`, `DeviceView`, `RunView`, `ComputeMode`, and `ExecutorInfo` types.
 
 | `DeviceView` fields | Meaning |
 | --- | --- |

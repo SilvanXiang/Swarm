@@ -12,10 +12,10 @@ import {
   type DeviceView,
   type ExecutorInfo,
 } from '../runtime/protocol.ts';
-import type { UnitCost, Workload, WorkloadRange } from '../runtime/workload.ts';
+import type { UnitCost, Workload, WorkloadPlan, WorkloadRange } from '../runtime/workload.ts';
 
 export type {
-  ComputeMode, ExecutorInfo, Job, Mode, Scope, State, RunView, DeviceView, Workload, WorkloadRange, UnitCost,
+  ComputeMode, ExecutorInfo, Job, Mode, Scope, State, RunView, DeviceView, Workload, WorkloadPlan, WorkloadRange, UnitCost,
 };
 export type Parameters = Job['params'];
 
@@ -112,7 +112,8 @@ function boundedWorkload(definition: WorkloadDefinition, params: Parameters): Wo
       const unit = workload.unit(index);
       if (
         !Number.isFinite(unit.cost) ||
-        unit.cost <= 0 ||
+        unit.cost < 0 ||
+        (!workload.plan && unit.cost === 0) ||
         !Number.isInteger(unit.bytes) ||
         unit.bytes < 0 ||
         unit.bytes > MAX_PAYLOAD
@@ -122,6 +123,7 @@ function boundedWorkload(definition: WorkloadDefinition, params: Parameters): Wo
       return unit;
     },
     range: workload.range,
+    plan: workload.plan,
     merge: (index, payload, device) => workload.merge(index, payload, device),
     finish: () => workload.finish(),
     details: () => workload.details(),

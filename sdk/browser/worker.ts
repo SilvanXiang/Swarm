@@ -6,6 +6,7 @@ type Kernel = (
   index: number,
   progress: (step: number) => void,
   count: number,
+  input?: string,
 ) => Uint8Array | ArrayBuffer | Promise<Uint8Array | ArrayBuffer>;
 
 type Request =
@@ -60,7 +61,7 @@ self.onmessage = async ({ data }: MessageEvent<Request>) => {
     const kernel = await loadKernel(data.job.kind);
     const start = performance.now();
     let lastProgress = start - 150;
-    const result = await kernel(
+    const args: Parameters<Kernel> = [
       data.job.params,
       data.unit.task,
       (step) => {
@@ -73,7 +74,9 @@ self.onmessage = async ({ data }: MessageEvent<Request>) => {
         }
       },
       data.unit.count ?? 1,
-    );
+    ];
+    if (data.unit.input !== undefined) args.push(data.unit.input);
+    const result = await kernel(...args);
     const elapsed = performance.now() - start;
     const payload = result instanceof ArrayBuffer ? new Uint8Array(result) : result;
     if (!(payload instanceof Uint8Array) || payload.byteLength > MAX_PAYLOAD) {

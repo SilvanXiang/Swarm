@@ -134,7 +134,7 @@ function renderRun(run: State['run']) {
   runError.textContent = run.error ?? '';
   runError.hidden = !run.error;
   progress.max = Math.max(1, run.total);
-  progress.value = run.completed;
+  progress.value = run.finished && !run.error && !run.stopped ? run.total : run.completed;
   counts.textContent =
     run.units.toLocaleString() +
     ' / ' +

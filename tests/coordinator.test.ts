@@ -74,6 +74,85 @@ function packet(run: number, unit: Unit, value: number) {
   return view;
 }
 
+test('a planned run waits for a prerequisite, resolves a skip span, and transports lease input', () => {
+  const coordinator = new Coordinator();
+  const host = connect(coordinator, 'host');
+  const count = 8192;
+  const input = 'é'.repeat(128);
+  let measured = 0;
+  let sum = 0;
+  const run = coordinator.start(
+    {
+      job: { kind: KIND, params: {} },
+      count,
+      totalCost: count,
+      plan: {
+        ready: (index) => index === 0 || sum > 0,
+        skip: (index) => count - index - 1,
+        input: (index) => index ? input : undefined,
+      },
+      unit(index) {
+        measured++;
+        return { cost: index === 0 || index === count - 1 ? 1 : 0, bytes: 4 };
+      },
+      merge(_index, data) {
+        sum += data.getUint32(0, true);
+        return true;
+      },
+      finish: () => String(sum),
+      details: () => ({}),
+    },
+    'round-robin',
+    'all',
+  );
+  coordinator.pump();
+  const first = host.link.take();
+  assert.equal(first.length, 1);
+  assert.equal(first[0].task, 0);
+  assert.equal('input' in first[0], false);
+  assert.equal(measured, 1);
+  coordinator.result(host.peer, packet(run, first[0], 2));
+  coordinator.pump();
+  const last = host.link.take();
+  assert.equal(last.length, 1);
+  assert.equal(last[0].task, count - 1);
+  assert.equal(last[0].input, input);
+  assert.equal(measured, 3);
+  coordinator.result(host.peer, packet(run, last[0], 3));
+  assert.equal(coordinator.state().run?.finished, true);
+  assert.equal(coordinator.state().run?.completed, 2);
+  assert.equal(coordinator.state().run?.units, count);
+  assert.equal(coordinator.state().run?.digest, '5');
+});
+
+test('invalid plan metadata ends the run without dispatching a lease', () => {
+  const cases = [
+    {
+      cost: 0,
+      plan: { ready: () => true, input: () => undefined, skip: () => 2 },
+      error: /Invalid zero-cost work span/,
+    },
+    {
+      cost: 1,
+      plan: { ready: () => true, input: () => 'é'.repeat(129) },
+      error: /at most 256 UTF-8 bytes/,
+    },
+  ];
+  for (const { cost, plan, error } of cases) {
+    const coordinator = new Coordinator();
+    const host = connect(coordinator, 'host');
+    coordinator.start({
+      ...createWorkload(1),
+      plan,
+      unit: () => ({ cost, bytes: 4 }),
+    }, 'round-robin', 'all');
+    coordinator.pump();
+    assert.equal(coordinator.state().run?.finished, true);
+    assert.match(coordinator.state().run?.error ?? '', error);
+    assert.deepEqual(host.link.take(), []);
+  }
+});
+
 test('an online device changes compute capacity and selectively returns a lease', () => {
   const runtime = new Coordinator(() => 0);
   const host = connect(runtime, 'host', 2, ['cpu', 'device', 'webgpu']);

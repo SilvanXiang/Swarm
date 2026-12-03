@@ -13,6 +13,14 @@ export interface WorkloadRange {
   merge(first: number, count: number, payload: DataView, device: number): boolean;
 }
 
+/** Optional dispatch prerequisites and small per-lease inputs. */
+export interface WorkloadPlan {
+  ready(index: number): boolean;
+  input(index: number, count: number): string | undefined;
+  /** Contiguous zero-cost units starting at a ready unit whose cost is zero. */
+  skip?(index: number): number;
+}
+
 /** A unit is identified by its integer index. Cost is useful work in workload-defined units. */
 export interface Workload {
   readonly job: Job;
@@ -20,6 +28,7 @@ export interface Workload {
   readonly totalCost: number;
   unit(index: number): UnitCost;
   readonly range?: WorkloadRange;
+  readonly plan?: WorkloadPlan;
   /** Validate the entire payload before mutating the reduction. */
   merge(index: number, payload: DataView, device: number): boolean;
   finish(): string;

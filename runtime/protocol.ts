@@ -11,6 +11,7 @@ export interface Unit {
   task: number;
   lease: number;
   count?: number;
+  input?: string;
 }
 export type Mode = 'round-robin' | 'adaptive' | 'elastic';
 export type Scope = 'all' | 'host';
