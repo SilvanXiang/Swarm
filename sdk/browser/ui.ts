@@ -43,6 +43,7 @@ const mode = select<HTMLSelectElement>('mode');
 const start = select<HTMLButtonElement>('start');
 const stop = select<HTMLButtonElement>('stop');
 const runSection = select('run');
+const runTitle = select('run-title');
 const status = select('run-status');
 const job = select('job');
 const runError = select('run-error');
@@ -126,11 +127,12 @@ async function loadHost(setup: NonNullable<ReturnType<typeof client.get>['setup'
   render();
 }
 
-function renderRun(run: State['run']) {
+function renderRun(run: State['run'], online: boolean) {
   runSection.hidden = !run;
   if (!run) return;
+  runTitle.textContent = online ? 'Current run' : 'Last run snapshot';
   job.textContent = (workloads.get(run.job.kind)?.label ?? run.job.kind) + ' · Run ' + run.id;
-  status.textContent = run.error ? 'Failed' : run.stopped ? 'Stopped' : run.finished ? 'Complete' : 'Running';
+  status.textContent = run.error ? 'Failed' : run.stopped ? 'Stopped' : run.finished ? 'Complete' : online ? 'Running' : 'Last seen running';
   runError.textContent = run.error ?? '';
   runError.hidden = !run.error;
   progress.max = Math.max(1, run.total);
@@ -158,15 +160,13 @@ function renderRun(run: State['run']) {
 function renderDevices(state: State, id: number, online: boolean) {
   const rows = client.host
     ? state.devices
-    : online
-      ? state.devices.filter((peer) => peer.id === id)
-      : [];
+    : state.devices.filter((peer) => peer.id === id);
   devices.replaceChildren(
     ...rows.map((peer) => {
       const row = document.createElement('tr');
       for (const value of [
         peer.name + (peer.host ? ' (host)' : ''),
-        peer.online ? (peer.assigned ? 'Working' : 'Ready') : 'Offline',
+        online && peer.online ? (peer.assigned ? 'Working' : 'Ready') : 'Offline',
         peer.threads,
         peer.units.toLocaleString(),
       ]) {
@@ -190,8 +190,8 @@ function render() {
   start.hidden = busy;
   start.disabled = !online || sending || !workloads.size;
   stop.hidden = !busy;
-  stop.disabled = !view.setup || sending;
-  renderRun(view.state.run);
+  stop.disabled = !online || !view.setup || sending;
+  renderRun(view.state.run, online);
   renderDevices(view.state, view.id, online);
   if (view.setup && view.setup.token !== setupToken) void loadHost(view.setup);
 }

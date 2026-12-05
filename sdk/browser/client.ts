@@ -234,7 +234,7 @@ export class BrowserClient {
     this.failures = { cpu: 0, webgpu: 0 };
     this.patch({
       status: this.attempts ? 'reconnecting' : 'connecting',
-      message: 'Loading compute engine…',
+      message: this.attempts ? 'Connection lost. Rejoining…' : 'Loading compute engine…',
       computeError: undefined,
     });
     try {
@@ -264,7 +264,7 @@ export class BrowserClient {
       this.reconcileWorkers();
       await firstWorker;
       if (epoch !== this.epoch) return;
-      this.patch({ message: 'Connecting to coordinator…' });
+      if (!this.attempts) this.patch({ message: 'Connecting to coordinator…' });
       const ws = new WebSocket(
         (location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/socket',
       );

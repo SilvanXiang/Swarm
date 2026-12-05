@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.2.0-rc3
+
+- Keep a worker's reconnect status visible while its coordinator is unreachable.
+- Label disconnected run data as the last snapshot and retain the worker's offline row with its last recorded contribution.
+
 ## 0.2.0-rc2
 
 - Workloads may opt into scheduling prerequisites, bounded per-lease input, and contiguous zero-cost spans. Existing kernels keep their original call signature when no input is supplied. The binary result envelope and its maximum payload remain compatible with RC1.
