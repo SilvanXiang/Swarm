@@ -55,6 +55,9 @@ self.onmessage = async ({ data }: MessageEvent<Request>) => {
         };
       }
       kinds = new Set(gpu ? data.gpuKinds : data.kinds);
+      // A single registered GPU kernel can compile before its first lease starts.
+      // Multi-kernel pools retain lazy loading to avoid allocating unused pipelines.
+      if (gpu && data.gpuKinds.length === 1) await loadKernel(data.gpuKinds[0]);
       self.postMessage({ type: 'ready', kinds: [...kinds], executor });
       return;
     }

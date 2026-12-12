@@ -1,11 +1,13 @@
 import { execFileSync } from 'node:child_process';
-import { copyFileSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { createRequire } from 'node:module';
 
 const require = createRequire(import.meta.url);
 const project = JSON.parse(readFileSync('package.json', 'utf8'));
 const lock = JSON.parse(readFileSync('package-lock.json', 'utf8'));
+const git = (...args) => execFileSync('git', args, { encoding: 'utf8' }).trim();
+const gitHead = existsSync('.git') && !git('status', '--porcelain') ? git('rev-parse', 'HEAD') : undefined;
 execFileSync(process.execPath, [require.resolve('typescript/bin/tsc'), '-p', 'tsconfig.json'], {
   stdio: 'inherit',
 });
@@ -20,6 +22,7 @@ for (const file of readdirSync(output, { recursive: true })) {
 const manifest = {
   name: '@computerization/swarm',
   version: project.version,
+  gitHead,
   description:
     'An open-source, developer-friendly distributed computing SDK that turns multiple devices into one temporary computing cluster.',
   license: 'MIT',

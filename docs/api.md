@@ -50,6 +50,8 @@ if (guest?.computeModes?.includes('device')) {
 
 The request is asynchronous. Check `state()` for the reported `computeMode`, ready `executor`, and any `computeError`. A mode request can be accepted while the GPU is still starting. A GPU that fails in `'device'` mode can leave the CPU workers available. WebGPU requires a hardware adapter and a secure browser context. Loopback HTTP can be used on the coordinator. Use trusted HTTPS for LAN guests.
 
+When exactly one GPU kernel is registered, a WebGPU slot reports readiness after its factory resolves. This keeps shader compilation outside the first lease timeout. With multiple GPU kernels, factories load on first dispatch to avoid initializing unrelated workloads.
+
 ## `defineWorkload(definition)`
 
 Returns a typed workload definition for the cluster registry. Define an application-level version in `kind` when changing result format or task mapping.

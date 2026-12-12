@@ -329,6 +329,27 @@ test('heartbeat loss revokes leases at six seconds and a returning device keeps 
   assert.equal(coordinator.state().run!.rosterChanged, true);
 });
 
+test('completion, cancellation and failure notify subscribers with the terminal state immediately', () => {
+  const coordinator = new Coordinator();
+  const { peer, link } = connect(coordinator, 'host');
+  const endings: string[] = [];
+  coordinator.onTerminal = () => {
+    const run = coordinator.state().run!;
+    assert.ok(run.finished);
+    endings.push(run.stopped ? 'stopped' : run.error ? 'failed' : run.digest!);
+  };
+  const id = coordinator.start(createWorkload(CHUNK), 'elastic', 'all');
+  coordinator.pump();
+  coordinator.result(peer, packet(id, link.take()[0], 7));
+  coordinator.stop(id);
+  const second = coordinator.start(createWorkload(CHUNK), 'elastic', 'all');
+  coordinator.stop(second);
+  coordinator.stop(second);
+  coordinator.start({ ...createWorkload(CHUNK), unit() { throw new Error('broken'); } }, 'elastic', 'all');
+  coordinator.pump();
+  assert.deepEqual(endings, ['7', 'stopped', 'failed']);
+});
+
 test('an open connection with a stalled task causes reassignment', () => {
   let now = 0;
   const coordinator = new Coordinator(() => now);

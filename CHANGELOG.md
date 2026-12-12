@@ -4,6 +4,7 @@
 
 - Broadcast terminal run state immediately and drain queued messages before a normal coordinator shutdown.
 - Keep the public TLS declarations independent of backend-only Node and WebSocket type packages.
+- Initialize a single registered GPU kernel before advertising its slot. Other ready CPU slots can compute during shader compilation.
 - Keep a worker's reconnect status visible while its coordinator is unreachable.
 - Label disconnected run data as the last snapshot and retain the worker's offline row with its last recorded contribution.
 

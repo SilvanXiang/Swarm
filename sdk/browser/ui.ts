@@ -166,7 +166,9 @@ function renderDevices(state: State, id: number, online: boolean) {
       const row = document.createElement('tr');
       for (const value of [
         peer.name + (peer.host ? ' (host)' : ''),
-        online && peer.online ? (peer.assigned ? 'Working' : 'Ready') : 'Offline',
+        !online || !peer.online ? 'Offline' :
+          peer.assigned ? 'Working' :
+          peer.threads ? 'Ready' : peer.computeError ? 'Unavailable' : 'Initializing',
         peer.threads,
         peer.units.toLocaleString(),
       ]) {
@@ -181,8 +183,12 @@ function render() {
   const view = client.get();
   const online = view.status === 'online';
   const busy = !!view.state.run && !view.state.run.finished;
-  const name = view.state.devices.find((peer) => peer.id === view.id)?.name;
-  connection.textContent = online ? (name ? 'Connected as ' + name : 'Connected') : view.message;
+  const self = view.state.devices.find((peer) => peer.id === view.id);
+  let message = self ? 'Connected as ' + self.name : 'Connected';
+  if (view.computeError) message += ' · ' + view.computeError;
+  else if (view.computeMode !== 'cpu' && (!self?.executor || self.executor.kind === 'cpu'))
+    message += ' · Initializing WebGPU…';
+  connection.textContent = online ? message : view.message;
   leave.hidden = client.host || !online;
   reconnect.hidden = !['error', 'left'].includes(view.status);
   hostPanels.hidden = !client.host;
