@@ -403,6 +403,7 @@ export async function startBackend({
     const state = cluster.state();
     for (const p of cluster.peers.values()) p.link?.send({ type: 'state', state });
   }
+  cluster.onTerminal = sendState;
   const broadcast = setInterval(() => {
     cluster.tick();
     sendState();
@@ -430,12 +431,19 @@ export async function startBackend({
     url: scheme + '127.0.0.1:' + actualPort,
     async close() {
       clearInterval(broadcast);
-      for (const endpoint of [wss, ...mounts.values()]) {
-        for (const sock of endpoint.clients) sock.terminate();
-        endpoint.close();
-      }
+      const closed = new Promise<void>((resolve) => server.close(() => resolve()));
       server.closeAllConnections();
-      await new Promise<void>((resolve) => server.close(() => resolve()));
+      const draining = [wss, ...mounts.values()].map((endpoint) => {
+        const done = new Promise<void>((resolve) => endpoint.close(() => resolve()));
+        for (const sock of endpoint.clients) {
+          // A close frame follows all previously queued state messages.
+          const deadline = setTimeout(() => sock.terminate(), 1500);
+          sock.once('close', () => clearTimeout(deadline));
+          sock.close(1000, 'Coordinator closed');
+        }
+        return done;
+      });
+      await Promise.all([closed, ...draining]);
     },
   };
 }

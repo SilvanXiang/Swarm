@@ -2,6 +2,7 @@
 
 ## 0.2.0-rc3
 
+- Broadcast terminal run state immediately and drain queued messages before a normal coordinator shutdown.
 - Keep a worker's reconnect status visible while its coordinator is unreachable.
 - Label disconnected run data as the last snapshot and retain the worker's offline row with its last recorded contribution.
 

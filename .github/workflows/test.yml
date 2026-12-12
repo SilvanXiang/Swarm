@@ -1,7 +1,7 @@
 name: Test Swarm SDK
 on:
   push:
-    branches: [main]
+    branches: [main, 'v0.2.0-rc*']
     tags: ['v*']
   pull_request:
 

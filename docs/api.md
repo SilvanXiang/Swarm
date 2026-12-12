@@ -18,6 +18,8 @@ The host opens the returned loopback URL. On the LAN, invited browsers use the s
 
 ## Cluster handle
 
+RC3 broadcasts a terminal snapshot when a run completes, fails or stops. During normal shutdown the coordinator waits up to 1.5 seconds for a WebSocket close handshake. An unreachable browser may retain an earlier snapshot. Use the coordinator report to confirm completion.
+
 | Member | Description |
 | --- | --- |
 | `url: string` | Loopback URL for the host console. |

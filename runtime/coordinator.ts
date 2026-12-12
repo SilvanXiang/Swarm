@@ -195,6 +195,7 @@ export class Coordinator {
   private leaseSeq = 0;
   private queued = false;
   readonly clock: () => number;
+  onTerminal?: () => void;
   constructor(clock = () => performance.now()) {
     this.clock = clock;
   }
@@ -326,6 +327,7 @@ export class Coordinator {
       p.clearLeases();
       p.link?.send({ type: 'cancel' });
     }
+    this.onTerminal?.();
   }
   private workloadError(run: ActiveRun, operation: string, error: unknown) {
     run.error =
@@ -517,6 +519,7 @@ export class Coordinator {
     run.end = end;
     run.finalizeMs = end - now;
     run.finalDevices = [...this.peers.values()].map((peer) => peer.view(end));
+    this.onTerminal?.();
   }
   progress(p: Peer, slots: SlotProgress[]) {
     const now = this.clock();

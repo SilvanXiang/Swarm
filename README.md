@@ -17,7 +17,7 @@ Start a Node.js coordinator, open its host console, and scan the invitation on d
 Use **Node.js 22.18 or later** on the host. Install the SDK tarball from GitHub Releases in an existing npm project.
 
 ```sh
-npm install https://github.com/SilvanXiang/Swarm/releases/download/v0.1.0/computerization-swarm-0.1.0.tgz
+npm install https://github.com/SilvanXiang/Swarm/releases/download/v0.2.0-rc3/computerization-swarm-0.2.0-rc3.tgz
 ```
 
 If you have a local copy of the tarball, pass its file path to `npm install`. Import `createCluster` and `defineWorkload` from `@computerization/swarm` in a Node.js ES module. The [custom workload tutorial](docs/workload.md) provides a complete worker and reducer you can copy into your project.
@@ -28,10 +28,11 @@ After starting the cluster, open the printed loopback URL on the host. Use **Joi
 
 - A Node.js cluster API and built-in web console with QR invitations for a trusted LAN.
 - JavaScript ES modules loaded into browser Web Workers and paired with host-side reducers.
-- Adaptive and fixed round-robin scheduling, heartbeat-based failure detection, and reassignment of unfinished leases.
+- Elastic range scheduling, adaptive and fixed round-robin dispatch, and heartbeat-based failure recovery.
+- Optional hardware WebGPU kernels, mixed execution and live device-mode changes on the same connection.
 - Cancellation, progress telemetry, and reports for successful runs.
 
-The coordinator holds one active batch run in memory at a time. The SDK uses ordinary LAN HTTP and WebSockets and assumes trusted participants. Choose work that can be split and safely retried.
+This branch documents the RC3 prerelease. The coordinator holds one active batch run in memory at a time. Use trusted LAN participants and workloads that can be split and safely retried. Hardware WebGPU on guest devices requires trusted HTTPS.
 
 ## Build from source
 

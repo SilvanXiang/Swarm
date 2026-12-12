@@ -10,10 +10,10 @@ Swarm 把同一局域网上的设备组成一个临时计算集群。主机运�
 mkdir swarm-sum
 cd swarm-sum
 npm init -y
-npm install https://github.com/SilvanXiang/Swarm/releases/download/v0.1.0/computerization-swarm-0.1.0.tgz
+npm install https://github.com/SilvanXiang/Swarm/releases/download/v0.2.0-rc3/computerization-swarm-0.2.0-rc3.tgz
 ```
 
-如果已经下载或本地打包了 SDK，也可以用 `npm install /path/to/computerization-swarm-0.1.0.tgz` 安装对应文件。
+本分支对应 RC3 预发行版。下载后也可以用 `npm install /path/to/computerization-swarm-0.2.0-rc3.tgz` 安装。访客通过 WebGPU 参与计算时，需使用设备信任的 HTTPS 地址。
 
 ## 2. 运行第一个任务
 
@@ -34,6 +34,6 @@ node cluster.mjs
 3. 在主机写一个工厂，为每次运行创建归约器。验证收到的字节，再合并结果。
 4. 通过 `createCluster()` 注册任务。Swarm 会负责邀请、分派、监测和重试。
 
-如果设备连不上，先确认它们能访问同一子网，检查主机防火墙是否允许监听端口，并确认 Wi-Fi 没有隔离客户端。Swarm 0.1.0 面向彼此信任的局域网设备。主机进程结束后，本次运行的内存状态会丢失。
+如果设备连不上，先确认它们能访问同一子网，检查主机防火墙是否允许监听端口，并确认 Wi-Fi 没有隔离客户端。断线时页面标注上一次收到的进度。保持原标签页打开即可自动重连。协调器正常关闭时，页面保留最后收到的结果。RC3 面向相互信任的局域网设备，主机进程结束后运行的内存状态会丢失。
 
 [英文 README](../README.md) · [API Reference](api.md) · [架构](runtime.md)
