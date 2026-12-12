@@ -1,6 +1,6 @@
 import { readFile } from 'node:fs/promises';
 import QRCode from 'qrcode';
-import { json, startBackend, type BackendOptions } from '../server/backend.ts';
+import { json, startBackend } from '../server/backend.ts';
 import {
   MAX_PAYLOAD,
   type ComputeMode,
@@ -30,7 +30,7 @@ export interface WorkloadDefinition {
 export interface ClusterOptions {
   port?: number;
   bind?: '127.0.0.1' | '0.0.0.0';
-  tls?: BackendOptions['tls'];
+  tls?: { cert: string | Uint8Array; key: string | Uint8Array };
   inviteHost?: string;
   workloads: readonly WorkloadDefinition[];
 }
@@ -179,7 +179,7 @@ export async function createCluster({
   const backend = await startBackend({
     port,
     bind,
-    tls,
+    tls: tls && { cert: Buffer.from(tls.cert), key: Buffer.from(tls.key) },
     inviteHost,
     async handle(req, res, url, context) {
       const path = url.pathname;
