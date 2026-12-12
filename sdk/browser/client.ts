@@ -1,6 +1,7 @@
 import { PROBE_BYTES, PROBE_MAGIC, PROTOCOL } from '../../runtime/wire.ts';
 import type {
   ExecutorInfo,
+  ExecutorKind,
   ServerMessage,
   State,
   SlotProgress,
@@ -35,7 +36,6 @@ interface View {
   computeMode: ComputeMode;
   computeError?: string;
 }
-type ExecutorKind = 'cpu' | 'webgpu';
 interface Slot {
   kind: ExecutorKind;
   worker: Worker;
@@ -122,13 +122,16 @@ export class BrowserClient {
   private pump() {
     const available = this.slots.filter((slot) => !slot.draining);
     this.queue = this.queue.filter((work) => {
-      if (available.some((slot) => !slot.kinds || slot.kinds.includes(work.job.kind))) return true;
+      if (available.some((slot) => work.unit.executor
+        ? slot.kind === work.unit.executor && slot.kinds?.includes(work.job.kind)
+        : !slot.kinds || slot.kinds.includes(work.job.kind))) return true;
       this.release(work.run, work.unit);
       return false;
     });
     for (const slot of available) {
       if (!slot.kinds || slot.current) continue;
-      const index = this.queue.findIndex((work) => slot.kinds!.includes(work.job.kind));
+      const index = this.queue.findIndex((work) =>
+        (!work.unit.executor || work.unit.executor === slot.kind) && slot.kinds!.includes(work.job.kind));
       if (index < 0) continue;
       const [work] = this.queue.splice(index, 1);
       slot.current = { ...work.unit, run: work.run, row: 0 };
@@ -144,6 +147,7 @@ export class BrowserClient {
     return {
       threads: ready.length,
       kernels: [...new Set(ready.flatMap((slot) => slot.kinds!))],
+      gpuKinds: ready.find((slot) => slot.kind === 'webgpu')?.kinds ?? [],
       executor,
       computeMode: this.view.computeMode,
       computeError: this.view.computeError,

@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.2.0-rc4 development
+
+- Add opt-in CPU and WebGPU scheduling per executor in Elastic mode, sharing a single network budget per device.
+- Record accepted execution and lease overhead separately in final reports. Validate a targeted lease's executor before reduction.
+- Allow workloads to share immutable, content-addressed files across workers using `workerAssets` and `workerAssetPath`.
+
 ## 0.2.0-rc3
 
 - Broadcast terminal run state immediately and drain queued messages before a normal coordinator shutdown.

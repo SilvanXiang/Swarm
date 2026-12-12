@@ -75,7 +75,7 @@ function lanAddresses() {
   }
   return nets.sort((a, b) => rank(a) - rank(b));
 }
-function validAvailability(threads: unknown, kernels: unknown, allowIdle: boolean) {
+function validAvailability(threads: unknown, kernels: unknown, allowIdle: boolean, gpuKinds: unknown) {
   return (
     typeof threads === 'number' &&
     Number.isInteger(threads) &&
@@ -84,7 +84,11 @@ function validAvailability(threads: unknown, kernels: unknown, allowIdle: boolea
     Array.isArray(kernels) &&
     (threads === 0 || kernels.length > 0) &&
     kernels.length <= 16 &&
-    kernels.every((k) => typeof k === 'string' && k.length <= 80)
+    kernels.every((k) => typeof k === 'string' && k.length <= 80) &&
+    (gpuKinds === undefined || (allowIdle && Array.isArray(gpuKinds) &&
+      gpuKinds.length <= kernels.length && gpuKinds.every((kind) => kernels.includes(kind)) &&
+      new Set(gpuKinds).size === gpuKinds.length &&
+      (!gpuKinds.length || (threads > 0 && (threads > 1 || gpuKinds.length === kernels.length)))))
   );
 }
 function validHello(h: Record<string, unknown>) {
@@ -99,7 +103,7 @@ function validHello(h: Record<string, unknown>) {
     h.name.length <= 64 &&
     typeof h.agent === 'string' &&
     h.agent.length <= 500 &&
-    validAvailability(h.threads, h.kernels, modes !== undefined) &&
+    validAvailability(h.threads, h.kernels, modes !== undefined, h.gpuKinds) &&
     (modes === undefined
       ? h.computeMode === undefined
       : Array.isArray(modes) && modes.length >= 1 && modes.length <= 3 &&
@@ -327,6 +331,7 @@ export async function startBackend({
             threads: m.threads,
             agent: m.agent,
             kernels: m.kernels,
+            gpuKinds: m.gpuKinds,
             executor: readExecutor(m.executor),
             computeModes: m.computeModes,
             computeMode: m.computeMode,
@@ -347,11 +352,12 @@ export async function startBackend({
         if (
           isComputeMode(m.computeMode) &&
           peer.info.computeModes?.includes(m.computeMode) &&
-          validAvailability(m.threads, m.kernels, true)
+          validAvailability(m.threads, m.kernels, true, m.gpuKinds)
         ) {
           cluster.updateCompute(peer, {
             threads: m.threads,
             kernels: m.kernels,
+            gpuKinds: m.gpuKinds,
             executor: readExecutor(m.executor),
             computeMode: m.computeMode,
             computeError: typeof m.computeError === 'string' ? m.computeError.slice(0, 240) : undefined,

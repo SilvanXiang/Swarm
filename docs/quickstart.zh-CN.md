@@ -1,5 +1,7 @@
 # Swarm 中文快速入门
 
+RC4 开发分支支持按 CPU 和 WebGPU 独立估算速度。在本地打包并安装开发版后，调用 `cluster.start(kind, params, { mode: 'elastic', executorAware: true })`。同一设备只登记一次，两类执行器共用带宽估计。完成后查看 `cluster.report().devices` 中的 `executors`。通过 `workerAssets` 注册共享文件，使用 `workerAssetPath(bytes)` 获取按内容计算的访问路径。
+
 Swarm 把同一局域网上的设备组成一个临时计算集群。主机运行 Node.js 协调器，参与设备通过浏览器加入，Web Worker 执行你提供的计算模块。
 
 ## 1. 安装 SDK

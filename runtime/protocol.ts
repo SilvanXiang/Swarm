@@ -12,6 +12,16 @@ export interface Unit {
   lease: number;
   count?: number;
   input?: string;
+  executor?: ExecutorKind;
+}
+export type ExecutorKind = 'cpu' | 'webgpu';
+export interface ExecutorStats {
+  samples: number;
+  units: number;
+  leases: number;
+  computeMs: number;
+  leaseOverheadMs: number;
+  reissued: number;
 }
 export type Mode = 'round-robin' | 'adaptive' | 'elastic';
 export type Scope = 'all' | 'host';
@@ -42,6 +52,8 @@ export interface DeviceView {
   assigned: number;
   samples: number;
   gpuSamples?: number;
+  /** Full counters are included in the completed report only. */
+  executors?: Record<ExecutorKind, ExecutorStats>;
   units: number;
   rate: number;
   rtt: number | null;
@@ -76,6 +88,8 @@ export interface RunView {
   dispatches: number;
   grain: Record<string, number>;
   computeMs: number;
+  leaseOverheadMs?: number;
+  executorAware?: boolean;
   finalizeMs: number;
   late: number;
   digest: string | null;
@@ -103,6 +117,8 @@ export interface Hello {
   threads: number;
   agent: string;
   kernels: string[];
+  /** Presence advertises targeted lease support. One GPU slot per device. */
+  gpuKinds?: string[];
   executor?: ExecutorInfo;
   computeModes?: ComputeMode[];
   computeMode?: ComputeMode;

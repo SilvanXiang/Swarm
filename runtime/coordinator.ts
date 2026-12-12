@@ -5,6 +5,8 @@ import {
   type ComputeMode,
   type DeviceView,
   type ExecutorInfo,
+  type ExecutorKind,
+  type ExecutorStats,
   type Job,
   type Mode,
   type RunView,
@@ -30,6 +32,7 @@ export interface Registration {
   threads: number;
   agent: string;
   kernels: string[];
+  gpuKinds?: string[];
   executor?: ExecutorInfo;
   computeModes?: ComputeMode[];
   computeMode?: ComputeMode;
@@ -38,6 +41,8 @@ export interface Registration {
 interface Lease {
   token: number;
   grain: Grain;
+  issued: number;
+  executor?: ExecutorKind;
   seen: number;
   row: number;
   active: boolean;
@@ -59,6 +64,29 @@ class Meter {
     return total / 5;
   }
 }
+// CPU slots and the GPU have separate compute queues but share one network path.
+class ExecutorPool implements GrainCandidate {
+  readonly peer: Peer;
+  readonly kind: ExecutorKind;
+  speed: number | null = null;
+  outstanding = 0;
+  outstandingCost = 0;
+  stats: ExecutorStats = { samples: 0, units: 0, leases: 0, computeMs: 0, leaseOverheadMs: 0, reissued: 0 };
+  constructor(peer: Peer, kind: ExecutorKind) {
+    this.peer = peer;
+    this.kind = kind;
+  }
+  get threads() {
+    const gpu = this.peer.info.gpuKinds?.length ? 1 : 0;
+    return this.kind === 'webgpu' ? gpu : this.peer.threads - gpu;
+  }
+  get outstandingBytes() { return this.peer.outstandingBytes; }
+  get bandwidth() { return this.peer.bandwidth; }
+  get rtt() { return this.peer.rtt; }
+  get failures() { return this.peer.failures; }
+  get connectedMs() { return this.peer.connectedMs; }
+}
+
 export class Peer implements Candidate, GrainCandidate {
   id: number;
   info: Registration;
@@ -82,6 +110,8 @@ export class Peer implements Candidate, GrainCandidate {
   lastProgress: number;
   outstandingCost = 0;
   speed: number | null = null;
+  cpu = new ExecutorPool(this, 'cpu');
+  webgpu = new ExecutorPool(this, 'webgpu');
   rtt: number | null = null;
   bandwidth: number | null = null;
   active = 0;
@@ -118,14 +148,29 @@ export class Peer implements Candidate, GrainCandidate {
     this.baseTx = this.tx;
     this.sampleMeter = new Meter();
     this.speed = null;
+    this.cpu = new ExecutorPool(this, 'cpu');
+    this.webgpu = new ExecutorPool(this, 'webgpu');
     this.reissuedCost = this.failures = this.outstandingBytes = 0;
     this.connectedMs = this.previousConnectedMs = 0;
     this.connectedAt = now;
   }
   clearLeases() {
     this.leases.clear();
+    this.cpu.outstanding = this.cpu.outstandingCost = 0;
+    this.webgpu.outstanding = this.webgpu.outstandingCost = 0;
     this.outstandingCost = this.outstandingBytes = this.active = 0;
     this.current = null;
+  }
+  finishLease(task: number, { executor, grain }: Lease) {
+    this.leases.delete(task);
+    this.outstandingCost -= grain.cost;
+    this.outstandingBytes -= grain.bytes + HEADER;
+    if (executor) {
+      this[executor].outstanding--;
+      this[executor].outstandingCost -= grain.cost;
+    }
+    if (this.current === task) this.current = null;
+    if (!this.outstanding) this.active = 0;
   }
   view(now: number): DeviceView {
     return {
@@ -164,6 +209,7 @@ export interface ActiveRun {
   workload: Workload;
   mode: Mode;
   scope: Scope;
+  executorAware: boolean;
   next: number;
   returned: number[];
   units: number;
@@ -173,6 +219,7 @@ export interface ActiveRun {
   dispatches: number;
   grain: Record<string, number>;
   computeMs: number;
+  leaseOverheadMs: number;
   finalizeMs: number;
   late: number;
   start: number;
@@ -213,7 +260,7 @@ export class Coordinator {
       p.info = info;
       p.link = link;
       p.lastSeen = p.lastProgress = p.connectedAt = this.clock();
-      p.speed = null;
+      p.speed = p.cpu.speed = p.webgpu.speed = null;
     } else {
       p = new Peer(info.host ? 1 : this.nextId++, info, link, this.clock());
       this.peers.set(info.identity, p);
@@ -246,7 +293,7 @@ export class Coordinator {
   }
   updateCompute(
     p: Peer,
-    status: Pick<Registration, 'threads' | 'kernels' | 'executor' | 'computeMode' | 'computeError'>,
+    status: Pick<Registration, 'threads' | 'kernels' | 'gpuKinds' | 'executor' | 'computeMode' | 'computeError'>,
   ) {
     const run = this.run;
     const wasEligible = run?.end === null && this.eligible(p, run);
@@ -254,13 +301,11 @@ export class Coordinator {
     if (run?.end === null && this.eligible(p, run) !== wasEligible) run.rosterChanged = true;
     this.requestPump();
   }
-  private returnLease(run: ActiveRun, p: Peer, task: number, { grain, active }: Lease) {
-    p.leases.delete(task);
-    p.outstandingCost -= grain.cost;
-    p.outstandingBytes -= grain.bytes + HEADER;
-    if (p.current === task) p.current = null;
+  private returnLease(run: ActiveRun, p: Peer, task: number, lease: Lease) {
+    const { grain, active, executor } = lease;
+    p.finishLease(task, lease);
+    if (executor) p[executor].stats.reissued += grain.count;
     if (active) p.active = Math.max(0, p.active - 1);
-    if (!p.outstanding) p.active = 0;
     run.reissued += grain.count;
     p.reissued += grain.count;
     run.reissuedCost += grain.cost;
@@ -273,7 +318,7 @@ export class Coordinator {
     this.returnLease(run, p, task, lease);
     this.requestPump();
   }
-  start(workload: Workload, mode: Mode, scope: Scope) {
+  start(workload: Workload, mode: Mode, scope: Scope, executorAware = false) {
     if (this.run && this.run.end === null) throw new Error('A job is already running');
     const ready = [...this.peers.values()].some(
       (p) =>
@@ -289,6 +334,7 @@ export class Coordinator {
       workload,
       mode,
       scope,
+      executorAware,
       next: 0,
       returned: [],
       units: 0,
@@ -298,6 +344,7 @@ export class Coordinator {
       dispatches: 0,
       grain: {},
       computeMs: 0,
+      leaseOverheadMs: 0,
       finalizeMs: 0,
       late: 0,
       start,
@@ -375,6 +422,14 @@ export class Coordinator {
     const r = this.run;
     if (!r || r.end !== null) return;
     const peers = [...this.peers.values()].filter((p) => p.link && this.eligible(p, r));
+    const targets: (Peer | ExecutorPool)[] = [];
+    for (const p of peers) {
+      if (!r.executorAware || !p.info.gpuKinds) targets.push(p);
+      else {
+        if (p.cpu.threads) targets.push(p.cpu);
+        if (p.info.gpuKinds.includes(r.workload.job.kind)) targets.push(p.webgpu);
+      }
+    }
     const batches = new Map<Peer, Unit[]>();
     const now = this.clock();
     let skippedSpans = 0;
@@ -416,7 +471,7 @@ export class Coordinator {
       }
       const atomic = choices[0];
       const remaining = r.workload.count - r.units;
-      const decision = r.mode === 'elastic' ? chooseGrain(peers, choices, remaining) : null;
+      const decision = r.mode === 'elastic' ? chooseGrain(targets, choices, remaining) : null;
       const k =
         r.mode === 'elastic'
           ? (decision?.node ?? -1)
@@ -435,10 +490,16 @@ export class Coordinator {
       }
       if (r.returned.length) r.returned.length -= count;
       else r.next += count;
-      const p = peers[k],
-        token = ++this.leaseSeq;
+      const target = targets[k];
+      const p = target instanceof Peer ? target : target.peer;
+      const token = ++this.leaseSeq;
+      const executor = target instanceof ExecutorPool ? target.kind : undefined;
+      if (executor) {
+        p[executor].outstanding++;
+        p[executor].outstandingCost += cost;
+      }
       if (!p.outstanding) p.lastProgress = now;
-      p.leases.set(id, { token, grain, seen: now, row: -1, active: false });
+      p.leases.set(id, { token, grain, executor, issued: now, seen: now, row: -1, active: false });
       p.outstandingCost += cost;
       p.outstandingBytes += bytes + HEADER;
       r.dispatches++;
@@ -451,6 +512,7 @@ export class Coordinator {
       batch.push({
         task: id,
         lease: token,
+        ...(executor && { executor }),
         ...(count === 1 ? {} : { count }),
         ...(input === undefined ? {} : { input }),
       });
@@ -472,6 +534,13 @@ export class Coordinator {
       return;
     }
     const { count, cost, bytes } = lease.grain;
+    const timing = data.getUint32(16, true);
+    const kind = (timing & RESULT_GPU_FLAG) !== 0 ? 'webgpu' : 'cpu';
+    if (lease.executor && lease.executor !== kind) {
+      this.drop(p, 4003, 'Unexpected result executor');
+      return;
+    }
+    const received = this.clock();
     let valid: boolean;
     const payload = new DataView(data.buffer, data.byteOffset + HEADER, data.byteLength - HEADER);
     try {
@@ -488,23 +557,27 @@ export class Coordinator {
       this.drop(p, 4003, 'Invalid workload result');
       return;
     }
-    const timing = data.getUint32(16, true);
     const now = this.clock(),
       ms = Math.max(0.01, (timing & RESULT_TIME_MASK) / 1000);
+    const overhead = Math.max(0, received - lease.issued - ms);
+    const pool = p[kind];
+    pool.speed = smooth(pool.speed, cost / ms);
+    pool.stats.leases++;
+    pool.stats.samples += cost;
+    pool.stats.units += count;
+    pool.stats.computeMs += ms;
+    pool.stats.leaseOverheadMs += overhead;
     p.lastProgress = now;
     p.speed = smooth(p.speed, cost / ms);
-    p.leases.delete(task);
-    p.outstandingCost -= cost;
-    p.outstandingBytes -= bytes + HEADER;
+    p.finishLease(task, lease);
     p.units += count;
     p.samples += cost;
-    if ((timing & RESULT_GPU_FLAG) !== 0) p.gpuSamples += cost;
+    if (kind === 'webgpu') p.gpuSamples += cost;
     p.sampleMeter.add(now, cost);
     r.units += count;
     r.completed += cost;
     r.computeMs += ms;
-    if (p.current === task) p.current = null;
-    if (!p.outstanding) p.active = 0;
+    r.leaseOverheadMs += overhead;
     if (r.units === r.workload.count) this.finalize(r, now);
     else this.requestPump();
   }
@@ -518,7 +591,10 @@ export class Coordinator {
     const end = this.clock();
     run.end = end;
     run.finalizeMs = end - now;
-    run.finalDevices = [...this.peers.values()].map((peer) => peer.view(end));
+    run.finalDevices = [...this.peers.values()].map((peer) => ({
+      ...peer.view(end),
+      executors: { cpu: { ...peer.cpu.stats }, webgpu: { ...peer.webgpu.stats } },
+    }));
     this.onTerminal?.();
   }
   progress(p: Peer, slots: SlotProgress[]) {
@@ -571,6 +647,7 @@ export class Coordinator {
       job: r.workload.job,
       mode: r.mode,
       scope: r.scope,
+      executorAware: r.executorAware,
       finished: r.end !== null,
       stopped: r.stopped,
       error: r.error,
@@ -586,6 +663,7 @@ export class Coordinator {
       dispatches: r.dispatches,
       grain: { ...r.grain },
       computeMs: r.computeMs,
+      leaseOverheadMs: r.leaseOverheadMs,
       finalizeMs: r.finalizeMs,
       late: r.late,
       digest: r.digest,

@@ -3,6 +3,7 @@ import { test } from 'node:test';
 import { Coordinator, type Link, type Peer } from '../runtime/coordinator.ts';
 import { HEADER, MAGIC, type ComputeMode, type ServerMessage, type Unit } from '../runtime/protocol.ts';
 import { Scheduler, type Candidate } from '../runtime/scheduler.ts';
+import { RESULT_GPU_FLAG } from '../runtime/wire.ts';
 import type { Workload } from '../runtime/workload.ts';
 
 const KIND = 'test-accumulator';
@@ -66,13 +67,126 @@ function connect(coordinator: Coordinator, identity: string, threads = 1, comput
   return { peer, link };
 }
 
-function packet(run: number, unit: Unit, value: number) {
+function packet(run: number, unit: Unit, value: number, ms = 1) {
   const view = new DataView(new ArrayBuffer(HEADER + 4));
-  for (const [i, word] of [MAGIC, run, unit.task, unit.lease, 1000, value].entries()) {
+  const timing = (unit.executor === 'webgpu' ? RESULT_GPU_FLAG : 0) | (ms * 1000);
+  for (const [i, word] of [MAGIC, run, unit.task, unit.lease, timing, value].entries()) {
     view.setUint32(i * 4, word, true);
   }
   return view;
 }
+
+test('Elastic calibrates CPU and GPU independently in either speed order on one network link', () => {
+  for (const fast of ['cpu', 'webgpu']) {
+    const coordinator = new Coordinator();
+    const { peer, link } = connect(coordinator, 'host', 4, ['cpu', 'device']);
+    peer.info.gpuKinds = [KIND];
+    const workload = createWorkload(256 * CHUNK);
+    const id = coordinator.start({
+      ...workload,
+      range: {
+        maxUnits: () => 32,
+        measure: (_, count) => ({ bytes: 4, cost: count * CHUNK }),
+        merge: (first, _, data, device) => workload.merge(first, data, device),
+      },
+    }, 'elastic', 'all', true);
+    coordinator.pump();
+    const probe = link.take();
+    assert.deepEqual(probe.map(u => u.executor), ['cpu', 'webgpu']);
+    assert.equal(peer.cpu.outstandingBytes, 2 * (HEADER + 4));
+    assert.equal(peer.webgpu.outstandingBytes, peer.cpu.outstandingBytes);
+    for (const unit of probe) coordinator.result(peer, packet(id, unit, 1, unit.executor === fast ? 2 : 50));
+    coordinator.pump();
+    const batch = link.take();
+    assert.equal(batch.length, 4);
+    for (const unit of batch) assert.equal(unit.count ?? 1, unit.executor === fast ? 32 : 1);
+    assert.equal(peer.webgpu.outstanding, 1);
+    assert.equal(peer.cpu.outstanding, 3);
+    assert.equal(coordinator.state().devices.length, 1);
+    coordinator.stop(id);
+    assert.equal(peer.webgpu.outstandingCost + peer.cpu.outstandingCost, 0);
+  }
+});
+
+test('a delayed GPU can join, release work and drain without losing or double-counting a sample', () => {
+  let now = 0;
+  const coordinator = new Coordinator(() => now);
+  const { peer, link } = connect(coordinator, 'host', 1, ['cpu', 'device']);
+  peer.info.gpuKinds = [];
+  const id = coordinator.start(createWorkload(CHUNK * 8), 'elastic', 'all', true);
+  coordinator.pump();
+  const [cpu] = link.take();
+  assert.equal(cpu.executor, 'cpu');
+  coordinator.updateCompute(peer, { threads: 2, kernels: [KIND], gpuKinds: [KIND], computeMode: 'device' });
+  coordinator.pump();
+  const [gpu] = link.take();
+  assert.equal(gpu.executor, 'webgpu');
+  now = 20;
+  coordinator.result(peer, packet(id, gpu, 1, 15));
+  coordinator.pump();
+  const [queued] = link.take();
+  assert.equal(queued.executor, 'webgpu');
+  coordinator.updateCompute(peer, { threads: 1, kernels: [KIND], gpuKinds: [], computeMode: 'cpu' });
+  coordinator.release(peer, id, queued.task, queued.lease);
+  coordinator.result(peer, packet(id, cpu, 1, 12));
+  for (let i = 0; i < 6; i++) {
+    coordinator.pump();
+    const [unit] = link.take();
+    assert.equal(unit.executor, 'cpu');
+    if (!i) {
+      assert.equal(unit.task, queued.task);
+      assert.notEqual(unit.lease, queued.lease);
+      coordinator.result(peer, packet(id, queued, 999));
+    }
+    now += 14;
+    coordinator.result(peer, packet(id, unit, 1, 10));
+  }
+  const { run } = coordinator.state();
+  assert.equal(run!.digest, '8');
+  assert.equal(run!.completed, CHUNK * 8);
+  assert.equal(run!.reissued, 1);
+  assert.equal(run!.late, 1);
+  assert.equal(run!.leaseOverheadMs, 5 + 8 + 6 * 4);
+  const report = coordinator.run!.finalDevices![0];
+  assert.equal(report.executors!.cpu.samples, 7 * CHUNK);
+  assert.deepEqual(report.executors!.webgpu, {
+    samples: CHUNK, leases: 1, units: 1, reissued: 1, computeMs: 15, leaseOverheadMs: 5,
+  });
+  assert.equal(report.executors!.cpu.computeMs + report.executors!.webgpu.computeMs, run!.computeMs);
+});
+
+test('a wrong executor flag is rejected before reducing the result', () => {
+  const coordinator = new Coordinator();
+  const { peer, link } = connect(coordinator, 'host', 1, ['cpu']);
+  peer.info.gpuKinds = [];
+  const workload = createWorkload(CHUNK);
+  const id = coordinator.start(workload, 'elastic', 'all', true);
+  coordinator.pump();
+  const [unit] = link.take();
+  coordinator.result(peer, packet(id, { ...unit, executor: 'webgpu' }, 5));
+  assert.equal(workload.details().sum, 0);
+  assert.deepEqual(link.closes, [4003]);
+  assert.equal(coordinator.state().run!.reissued, 1);
+  coordinator.stop(id);
+});
+
+test('legacy peers, default mode and CPU-only kernels keep their dispatch contract', () => {
+  for (const aware of [false, true]) {
+    for (const gpuKinds of [undefined, ['another-kind']]) {
+      const coordinator = new Coordinator();
+      const { peer, link } = connect(coordinator, 'host', 2, ['cpu', 'device']);
+      peer.info.gpuKinds = gpuKinds;
+      peer.info.kernels = [KIND, 'another-kind'];
+      const id = coordinator.start(createWorkload(CHUNK * 8), 'elastic', 'all', aware);
+      coordinator.pump();
+      const units = link.take();
+      assert.equal(units.length, 1);
+      if (aware && gpuKinds) assert.equal(units[0].executor, 'cpu');
+      else assert.equal('executor' in units[0], false);
+      coordinator.stop(id);
+    }
+  }
+});
 
 test('a planned run waits for a prerequisite, resolves a skip span, and transports lease input', () => {
   const coordinator = new Coordinator();

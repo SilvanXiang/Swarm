@@ -11,7 +11,7 @@ The signature is `createCluster(options: ClusterOptions): Promise<Cluster>`. It 
 | `workloads` | `readonly WorkloadDefinition[]` | Registry of one to 16 host reducers and browser modules. Workload identifiers must be unique. |
 | `port` | `number` | TCP port. Defaults to `4317`. Pass `0` to let the OS select an unused port. |
 | `bind` | `'0.0.0.0' \| '127.0.0.1'` | Defaults to `'0.0.0.0'` for LAN access. Use `'127.0.0.1'` for co-located tests. |
-| `tls` | `{ cert: string \| Buffer; key: string \| Buffer }` | PEM certificate and key for HTTPS and WSS. Devices must trust the certificate. Include `127.0.0.1` and the invitation host in its subject alternative names. |
+| `tls` | `{ cert: string \| Uint8Array; key: string \| Uint8Array }` | PEM certificate and key for HTTPS and WSS. Devices must trust the certificate. Include `127.0.0.1` and the invitation host in its subject alternative names. |
 | `inviteHost` | `string` | IPv4 address or DNS hostname to use in invitation URLs. Defaults to automatic LAN address discovery. |
 
 The host opens the returned loopback URL. On the LAN, invited browsers use the same listener with an invitation URL. The host can run tasks from the dashboard or from its Node.js program.
@@ -52,6 +52,12 @@ The request is asynchronous. Check `state()` for the reported `computeMode`, rea
 
 When exactly one GPU kernel is registered, a WebGPU slot reports readiness after its factory resolves. This keeps shader compilation outside the first lease timeout. With multiple GPU kernels, factories load on first dispatch to avoid initializing unrelated workloads.
 
+## Executor-aware scheduling (RC4 development)
+
+Use `cluster.start(kind, params, { mode: 'elastic', executorAware: true })` for separate CPU and GPU queue capacities, rate measurements and lease lengths. Only ready executors that support the current workload receive targeted work. Both use the same device ID, RTT, upload rate and outstanding upload volume. The default is `false`. Existing clients without targeted dispatch support keep device-level scheduling even when this option is enabled.
+
+Completed `report().devices` entries include `executors.cpu` and `executors.webgpu` with accepted `samples` (workload cost), `units`, `leases`, `computeMs`, `leaseOverheadMs` and `reissued` (units in revoked targeted leases). Untargeted reissues are attributed to the device only. The full counters stay out of periodic broadcasts. `run.leaseOverheadMs` sums the time from dispatch to result receipt beyond each accepted kernel's reported duration. It includes transport, local queues and initialization. Concurrent intervals overlap, so neither this sum nor `run.computeMs` represents wall time.
+
 ## `defineWorkload(definition)`
 
 Returns a typed workload definition for the cluster registry. Define an application-level version in `kind` when changing result format or task mapping.
@@ -62,8 +68,11 @@ Returns a typed workload definition for the cluster registry. Define an applicat
 | `label` | Label of one to 100 characters in the host console. |
 | `defaults` | Initial parameter object for the host console and runs that omit explicit parameters. |
 | `workerFile` | Path or file URL to the browser ES module. It must be usable directly by the browser. Bundle its dependencies if needed. |
+| `workerAssets` | Optional array of file paths or file URLs. The host reads these files once during cluster creation and serves them by SHA-256 for reuse by browser workers. |
 | `gpuWorkerFile` | Optional path or file URL to a GPU worker ES module for the same workload. Its default-exported factory accepts a `GPUDevice` and returns a kernel, synchronously or asynchronously. |
 | `create(params)` | Validates parameters and returns a fresh host-side `Workload` reducer. |
+
+The Node export `workerAssetPath(bytes: Uint8Array): string` returns a same-origin URL path. For example, register `workerAssets: [file]` and pass `workerAssetPath(await readFile(file))` as a default string parameter, or embed the path when building your kernel. A browser worker reads `await fetch(params.asset)` and checks `response.ok` before using `response.arrayBuffer()`. The browser may cache a registered file under its content hash. Only register files appropriate to share with anyone who can reach the listener. Switching content requires a new hash and a fresh cluster.
 
 A reducer lives for one run and implements the following contract.
 
@@ -126,7 +135,7 @@ The SDK includes the web console. The following loopback endpoints support that 
 | `GET /api/setup` | Host token, version and participant invitations. |
 | `GET /api/workloads` | `{ workloads }`, with kind, display label and default parameters for each registered worker. |
 | `GET /api/qr?invite=0` | Selected invitation as an SVG image. |
-| `POST /api/start` | Takes JSON `{ kind, params?, mode?, scope? }` and returns `201` with `{ id }`. |
+| `POST /api/start` | Takes JSON `{ kind, params?, mode?, scope?, executorAware? }` and returns `201` with `{ id }`. |
 | `GET /api/state` | Device and run state. |
 | `GET /api/report` | Completed run report, or `409` if unavailable. |
 | `POST /api/stop?run=<id>` | `204` for the matching run and `409` for a stale or unknown run. |

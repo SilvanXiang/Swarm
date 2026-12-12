@@ -1,4 +1,5 @@
 import { readFile } from 'node:fs/promises';
+import { createHash } from 'node:crypto';
 import QRCode from 'qrcode';
 import { json, startBackend } from '../server/backend.ts';
 import {
@@ -11,11 +12,14 @@ import {
   type RunView,
   type DeviceView,
   type ExecutorInfo,
+  type ExecutorKind,
+  type ExecutorStats,
 } from '../runtime/protocol.ts';
 import type { UnitCost, Workload, WorkloadPlan, WorkloadRange } from '../runtime/workload.ts';
 
 export type {
-  ComputeMode, ExecutorInfo, Job, Mode, Scope, State, RunView, DeviceView, Workload, WorkloadPlan, WorkloadRange, UnitCost,
+  ComputeMode, ExecutorInfo, ExecutorKind, ExecutorStats, Job, Mode, Scope, State, RunView, DeviceView,
+  Workload, WorkloadPlan, WorkloadRange, UnitCost,
 };
 export type Parameters = Job['params'];
 
@@ -25,6 +29,7 @@ export interface WorkloadDefinition {
   defaults: Parameters;
   workerFile: string | URL;
   gpuWorkerFile?: string | URL;
+  workerAssets?: readonly (string | URL)[];
   create(params: Parameters): Workload;
 }
 export interface ClusterOptions {
@@ -37,6 +42,7 @@ export interface ClusterOptions {
 export interface RunOptions {
   mode?: Mode;
   scope?: Scope;
+  executorAware?: boolean;
 }
 export interface Invitation {
   name: string;
@@ -61,6 +67,11 @@ export interface Cluster {
 
 export function defineWorkload(definition: WorkloadDefinition): WorkloadDefinition {
   return definition;
+}
+
+/** Embed this same-origin path in a browser kernel at build time. */
+export function workerAssetPath(content: Uint8Array): string {
+  return '/sdk/assets/' + createHash('sha256').update(content).digest('hex');
 }
 
 const validKind = /^[A-Za-z0-9][A-Za-z0-9._/-]{0,79}$/;
@@ -144,6 +155,7 @@ export async function createCluster({
   }
   const registry = new Map<string, WorkloadDefinition>();
   const kernels = new Map<string, Uint8Array>();
+  const assets = new Map<string, Uint8Array>();
   const gpuKinds: string[] = [];
   for (const workload of workloads as readonly WorkloadDefinition[]) {
     if (
@@ -157,6 +169,10 @@ export async function createCluster({
       throw new TypeError('Workload label must be 1–100 characters');
     }
     registry.set(workload.kind, { ...workload, defaults: readParams(workload.defaults) });
+    for (const path of workload.workerAssets ?? []) {
+      const bytes = await readFile(path);
+      assets.set(workerAssetPath(bytes), bytes);
+    }
     kernels.set(
       '/sdk/kernel/' + encodeURIComponent(workload.kind) + '.js',
       await readFile(workload.workerFile),
@@ -184,6 +200,17 @@ export async function createCluster({
     async handle(req, res, url, context) {
       const path = url.pathname;
       if (req.method === 'GET') {
+        const asset = assets.get(path);
+        if (asset) {
+          res.writeHead(200, {
+            'content-type': 'application/octet-stream',
+            'content-length': asset.byteLength,
+            'cache-control': 'private, max-age=31536000, immutable',
+            'cross-origin-resource-policy': 'same-origin',
+            'x-content-type-options': 'nosniff',
+          }).end(asset);
+          return true;
+        }
         const assetName = path.startsWith('/sdk/browser/') ? path.slice('/sdk/browser/'.length) : '';
         if (
           path === '/' ||
@@ -208,6 +235,7 @@ export async function createCluster({
           res
             .writeHead(200, {
               'content-type': type,
+              'content-length': data.byteLength,
               'cache-control': 'no-cache',
               'referrer-policy': 'no-referrer',
               'x-content-type-options': 'nosniff',
@@ -247,8 +275,8 @@ export async function createCluster({
       }
       try {
         const body = JSON.parse(raw);
-        const { kind, params, mode, scope } = body;
-        const id = start(kind, params, { mode, scope });
+        const { kind, params, mode, scope, executorAware } = body;
+        const id = start(kind, params, { mode, scope, executorAware });
         json(res, 201, { id });
       } catch (error) {
         json(res, 400, { error: error instanceof Error ? error.message : String(error) });
@@ -260,17 +288,20 @@ export async function createCluster({
   function start(
     kind: string,
     params?: Parameters,
-    { mode = 'adaptive', scope = 'all' }: RunOptions = {},
+    { mode = 'adaptive', scope = 'all', executorAware = false }: RunOptions = {},
   ) {
     const definition = registry.get(kind);
     if (!definition) throw new TypeError('Unknown workload: ' + kind);
     if (!['adaptive', 'round-robin', 'elastic'].includes(mode) || !['all', 'host'].includes(scope)) {
       throw new TypeError('Invalid scheduler mode or scope');
     }
+    if (typeof executorAware !== 'boolean' || (executorAware && mode !== 'elastic'))
+      throw new TypeError('executorAware requires Elastic scheduling and a boolean flag');
     const id = backend.cluster.start(
       boundedWorkload(definition, { ...definition.defaults, ...readParams(params) }),
       mode,
       scope,
+      executorAware,
     );
     backend.sendState();
     return id;

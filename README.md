@@ -26,6 +26,8 @@ After starting the cluster, open the printed loopback URL on the host. Use **Joi
 
 ## What Swarm supports
 
+The RC4 development branch adds [opt-in executor-aware Elastic scheduling and shared worker assets](docs/api.md#executor-aware-scheduling-rc4-development). To try the development build locally, run `npm ci` and `npm run pack:sdk` here, then install the resulting archive in a separate project.
+
 - A Node.js cluster API and built-in web console with QR invitations for a trusted LAN.
 - JavaScript ES modules loaded into browser Web Workers and paired with host-side reducers.
 - Elastic range scheduling, adaptive and fixed round-robin dispatch, and heartbeat-based failure recovery.
