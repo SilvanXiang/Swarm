@@ -5,6 +5,9 @@
 - Add opt-in CPU and WebGPU scheduling per executor in Elastic mode, sharing a single network budget per device.
 - Record accepted execution and lease overhead separately in final reports. Validate a targeted lease's executor before reduction.
 - Allow workloads to share immutable, content-addressed files across workers using `workerAssets` and `workerAssetPath`.
+- Keep drained worker slots across short transport interruptions. Discard the old queue and terminate any lease still executing before the next socket opens.
+- Prefer useful lease sizes over tiny prefetches. Advertise GPU support with a 16-bit kernel mask in the existing control envelope.
+- Display the full roster on invited browsers and expose the per-executor option in the host scheduler selector.
 
 ## 0.2.0-rc3
 

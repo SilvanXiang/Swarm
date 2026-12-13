@@ -140,17 +140,19 @@ export class BrowserClient {
   }
   private computeStatus() {
     const ready = this.slots.filter((slot) => slot.kinds && !slot.draining);
-    const gpu = ready.find((slot) => slot.executor?.kind === 'webgpu')?.executor;
+    const gpuSlot = ready.find((slot) => slot.executor?.kind === 'webgpu');
+    const gpu = gpuSlot?.executor;
+    const kernels = [...new Set(ready.flatMap((slot) => slot.kinds!))];
     const executor: ExecutorInfo | undefined = gpu?.kind === 'webgpu'
       ? ready.length > 1 ? { ...gpu, kind: 'hybrid' } : gpu
       : ready[0]?.executor;
     return {
       threads: ready.length,
-      kernels: [...new Set(ready.flatMap((slot) => slot.kinds!))],
-      gpuKinds: ready.find((slot) => slot.kind === 'webgpu')?.kinds ?? [],
+      kernels,
+      gpuMask: kernels.reduce((mask, kind, i) => gpuSlot?.kinds?.includes(kind) ? mask | (1 << i) : mask, 0),
       executor,
       computeMode: this.view.computeMode,
-      computeError: this.view.computeError,
+      computeError: this.view.computeError?.slice(0, 240),
     };
   }
   private announceCompute() {
@@ -232,7 +234,10 @@ export class BrowserClient {
     clearTimeout(this.retry);
     clearTimeout(this.watchdog);
     const epoch = ++this.epoch;
-    this.stopWorkers();
+    if (!this.attempts) this.stopWorkers();
+    // The old socket has no pending queue. Retain workers that drained during
+    // backoff, and terminate any old lease still running before opening a socket.
+    else for (const slot of [...this.slots]) if (slot.current) this.removeSlot(slot);
     this.socket?.close();
     this.socket = null;
     this.failures = { cpu: 0, webgpu: 0 };
@@ -242,22 +247,28 @@ export class BrowserClient {
       computeError: undefined,
     });
     try {
-      const tokenPromise = this.host
-        ? fetch('/api/setup').then(async (r) => {
+      const setup = this.host
+        ? await fetch('/api/setup').then(async (r) => {
             const body = await r.json();
             if (!r.ok) throw new Error(body.error);
             return body as Setup;
           })
-        : Promise.resolve(null);
+        : null;
+      if (epoch !== this.epoch) return;
+      if (setup && this.view.setup && setup.token !== this.view.setup.token) {
+        this.stopWorkers();
+        this.cached = undefined;
+      }
       this.cached ??= this.options.loadWorkerInit().catch((e) => {
         this.cached = undefined;
         throw e;
       });
-      const [resources, setup] = await Promise.all([this.cached, tokenPromise]);
+      const resources = await this.cached;
       if (epoch !== this.epoch) return;
       if (setup) {
         this.patch({
           setup,
+          computeMode: this.options.computeModes?.includes(this.view.computeMode) ? this.view.computeMode : 'cpu',
           state: this.view.setup?.token === setup.token ? this.view.state : empty,
         });
       }
@@ -280,7 +291,6 @@ export class BrowserClient {
           ++this.epoch;
           ws.close();
           this.socket = null;
-          this.stopWorkers();
           this.reconnect();
         }, 12000);
       };
@@ -344,25 +354,29 @@ export class BrowserClient {
       ws.onclose = (e) => {
         if (epoch !== this.epoch) return;
         clearTimeout(this.watchdog);
-        this.stopWorkers();
         this.socket = null;
         if ([4003, 4009, 1000].includes(e.code)) {
+          this.stopWorkers();
           this.patch({ status: 'left', message: e.reason || 'Left cluster' });
           return;
         }
+        if (e.code === 4002) this.stopWorkers();
         this.reconnect();
       };
     } catch (e) {
       if (epoch !== this.epoch) return;
-      this.stopWorkers();
       if (e instanceof TypeError && this.attempts) {
         this.reconnect();
         return;
       }
+      this.stopWorkers();
       this.patch({ status: 'error', message: (e as Error).message });
     }
   }
   private reconnect() {
+    this.queue = [];
+    this.resources = undefined;
+    if (this.attempts >= 5) this.stopWorkers();
     const delay = Math.min(8000, 500 * 2 ** Math.min(4, this.attempts++));
     this.patch({ status: 'reconnecting', message: 'Connection lost. Rejoining…' });
     this.retry = setTimeout(() => void this.connect(), delay);

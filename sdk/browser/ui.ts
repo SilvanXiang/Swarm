@@ -15,6 +15,7 @@ const client = new BrowserClient({
     const response = await fetch('/sdk/kernels.json');
     if (!response.ok) throw new Error('Unable to load browser kernels');
     const manifest = await response.json() as { kinds: string[]; gpuKinds: string[] };
+    computeModes.length = 1;
     if (manifest.gpuKinds.length) computeModes.push('device', 'webgpu');
     return manifest;
   },
@@ -158,15 +159,12 @@ function renderRun(run: State['run'], online: boolean) {
 }
 
 function renderDevices(state: State, id: number, online: boolean) {
-  const rows = client.host
-    ? state.devices
-    : state.devices.filter((peer) => peer.id === id);
   devices.replaceChildren(
-    ...rows.map((peer) => {
+    ...state.devices.map((peer) => {
       const row = document.createElement('tr');
       for (const value of [
-        peer.name + (peer.host ? ' (host)' : ''),
-        !online || !peer.online ? 'Offline' :
+        peer.name + (peer.host ? ' (host)' : peer.id === id ? ' (you)' : ''),
+        !online && peer.id !== id ? 'Last seen' : !online || !peer.online ? 'Offline' :
           peer.assigned ? 'Working' :
           peer.threads ? 'Ready' : peer.computeError ? 'Unavailable' : 'Initializing',
         peer.threads,
@@ -235,8 +233,10 @@ async function command(action: () => Promise<void>) {
 client.subscribe(render);
 form.addEventListener('submit', (event) => {
   event.preventDefault();
+  const executorAware = mode.value === 'executor-aware';
   void command(() =>
-    client.start({ kind: workload.value, params: readParams(), mode: mode.value, scope: 'all' }),
+    client.start({ kind: workload.value, params: readParams(), mode: executorAware ? 'elastic' : mode.value,
+      executorAware, scope: 'all' }),
   );
 });
 stop.addEventListener('click', () => {

@@ -66,6 +66,7 @@ class Meter {
 }
 // CPU slots and the GPU have separate compute queues but share one network path.
 class ExecutorPool implements GrainCandidate {
+  readonly prefetchFullGrain = true;
   readonly peer: Peer;
   readonly kind: ExecutorKind;
   speed: number | null = null;

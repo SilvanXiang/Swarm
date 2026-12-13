@@ -117,8 +117,8 @@ export interface Hello {
   threads: number;
   agent: string;
   kernels: string[];
-  /** Presence advertises targeted lease support. One GPU slot per device. */
-  gpuKinds?: string[];
+  /** Bit i denotes GPU support for kernels[i]. Presence advertises targeted leases. */
+  gpuMask?: number;
   executor?: ExecutorInfo;
   computeModes?: ComputeMode[];
   computeMode?: ComputeMode;

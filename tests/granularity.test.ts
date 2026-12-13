@@ -64,6 +64,17 @@ test('idle new peers calibrate once and calibrated peers handle a short tail fir
   assert.equal(chooseGrain([newPeer, ready], choices, 2)?.count, 1);
 });
 
+test('a busy executor waits for a useful grain instead of locking itself into short leases', () => {
+  const spatial = choices.map(({ count }) => ({ count, cost: count * 1024, bytes: 6144 }));
+  const busy = { ...ready, speed: 2000, bandwidth: 32768, rtt: 1.5, outstanding: 1, outstandingCost: 4096 };
+  assert.equal(chooseGrain([busy], spatial, 1024)?.count, 8);
+  const routed = { ...busy, prefetchFullGrain: true };
+  assert.equal(chooseGrain([routed], spatial, 1024), null);
+  assert.equal(chooseGrain([{ ...routed, outstanding: 0, outstandingCost: 0 }], spatial, 1024)?.count, 64);
+  assert.equal(chooseGrain([{ ...routed, rtt: 40 }], spatial, 1024)?.count, 64);
+  assert.equal(chooseGrain([routed, ready], spatial, 1024)?.node, 1);
+});
+
 test('an idle peer can take one slow unit and network prefetch is bounded at the tail', () => {
   const verySlow = { ...ready, speed: 0.01, bandwidth: 1 };
   assert.equal(chooseGrain([verySlow], choices, 500)?.count, 1);

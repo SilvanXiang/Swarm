@@ -34,7 +34,7 @@ The RC4 development branch adds [opt-in executor-aware Elastic scheduling and sh
 - Optional hardware WebGPU kernels, mixed execution and live device-mode changes on the same connection.
 - Cancellation, progress telemetry, and reports for successful runs.
 
-This branch documents the RC3 prerelease. The coordinator holds one active batch run in memory at a time. Use trusted LAN participants and workloads that can be split and safely retried. Hardware WebGPU on guest devices requires trusted HTTPS.
+This branch tracks RC4 development. The coordinator holds one active batch run in memory at a time. Use trusted LAN participants and workloads that can be split and safely retried. Hardware WebGPU on guest devices requires trusted HTTPS.
 
 ## Build from source
 

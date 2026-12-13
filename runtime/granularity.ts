@@ -6,6 +6,8 @@ export interface GrainCandidate extends Candidate {
   connectedMs: number;
   /** Estimated upload bytes for outstanding leases, including any result envelope. */
   outstandingBytes?: number;
+  /** Choose useful batch size before deciding whether a busy queue needs another lease. */
+  prefetchFullGrain?: boolean;
 }
 
 export interface Grain {
@@ -66,6 +68,12 @@ export function chooseGrain(
     // compute/transfer window as failure frequency rises. Longer RTT otherwise
     // favors coarser leases so a round trip covers more useful work.
     const durationBudget = Math.min(MAX_GRAIN_MS, BASE_GRAIN_MS + rtt) / (1 + 1_500 * lossRate);
+    const existingCompute = node.outstanding
+      ? node.outstandingCost / (node.speed * node.outstanding)
+      : 0;
+    let selected: GrainDecision | null = null;
+    let selectedScore = Infinity;
+    let canDispatch = false;
     for (const grain of choices) {
       if (grain.count > maxCount) break;
       const compute = grain.cost / node.speed;
@@ -74,12 +82,10 @@ export function chooseGrain(
       if (grain !== smallest && service > durationBudget) continue;
       // Prefetch only across appreciable RTT. Cap the queue to three leases per
       // thread and return to one per thread near the end of the run.
-      const existingCompute = node.outstanding
-        ? node.outstandingCost / (node.speed * node.outstanding)
-        : 0;
       const leaseTime = Math.max(service, existingCompute);
       const prefetch = atTail || rtt <= leaseTime / 4 ? 0 : Math.min(2, Math.ceil(rtt / leaseTime));
-      if (node.outstanding >= node.threads * (1 + prefetch)) continue;
+      const room = node.outstanding < node.threads * (1 + prefetch);
+      if (!room && !node.prefetchFullGrain) continue;
 
       const queued =
         node.outstanding < node.threads
@@ -94,10 +100,17 @@ export function chooseGrain(
       // additional service time times the chance of a loss before completion.
       const riskMs = (rtt + service) * -Math.expm1(-lossRate * predictedMs);
       const score = (predictedMs + riskMs) / grain.cost;
-      if (!best || score < bestScore || (score === bestScore && grain.count > best.count)) {
-        bestScore = score;
-        best = { node: index, count: grain.count, predictedMs, riskMs };
+      if (score <= selectedScore) {
+        selectedScore = score;
+        selected = { node: index, count: grain.count, predictedMs, riskMs };
+        canDispatch = room;
       }
+    }
+    // A busy executor must not shrink a profitable lease just to fit a prefetch slot.
+    if (selected && canDispatch &&
+        (!best || selectedScore < bestScore || (selectedScore === bestScore && selected.count > best.count))) {
+      bestScore = selectedScore;
+      best = selected;
     }
   }
   return atTail ? (best ?? calibration) : (calibration ?? best);

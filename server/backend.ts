@@ -75,7 +75,7 @@ function lanAddresses() {
   }
   return nets.sort((a, b) => rank(a) - rank(b));
 }
-function validAvailability(threads: unknown, kernels: unknown, allowIdle: boolean, gpuKinds: unknown) {
+function validAvailability(threads: unknown, kernels: unknown, allowIdle: boolean, gpuMask: unknown) {
   return (
     typeof threads === 'number' &&
     Number.isInteger(threads) &&
@@ -85,11 +85,14 @@ function validAvailability(threads: unknown, kernels: unknown, allowIdle: boolea
     (threads === 0 || kernels.length > 0) &&
     kernels.length <= 16 &&
     kernels.every((k) => typeof k === 'string' && k.length <= 80) &&
-    (gpuKinds === undefined || (allowIdle && Array.isArray(gpuKinds) &&
-      gpuKinds.length <= kernels.length && gpuKinds.every((kind) => kernels.includes(kind)) &&
-      new Set(gpuKinds).size === gpuKinds.length &&
-      (!gpuKinds.length || (threads > 0 && (threads > 1 || gpuKinds.length === kernels.length)))))
+    (gpuMask === undefined || (allowIdle && typeof gpuMask === 'number' && Number.isInteger(gpuMask) &&
+      gpuMask >= 0 && gpuMask < 2 ** kernels.length &&
+      (gpuMask === 0 || threads > 1 || (threads === 1 && gpuMask === 2 ** kernels.length - 1))))
   );
+}
+function gpuKinds({ kernels, gpuMask }: { kernels: string[]; gpuMask?: number }) {
+  if (gpuMask === undefined) return undefined;
+  return kernels.filter((_, i) => gpuMask & (1 << i));
 }
 function validHello(h: Record<string, unknown>) {
   const modes = h.computeModes;
@@ -103,7 +106,7 @@ function validHello(h: Record<string, unknown>) {
     h.name.length <= 64 &&
     typeof h.agent === 'string' &&
     h.agent.length <= 500 &&
-    validAvailability(h.threads, h.kernels, modes !== undefined, h.gpuKinds) &&
+    validAvailability(h.threads, h.kernels, modes !== undefined, h.gpuMask) &&
     (modes === undefined
       ? h.computeMode === undefined
       : Array.isArray(modes) && modes.length >= 1 && modes.length <= 3 &&
@@ -331,7 +334,7 @@ export async function startBackend({
             threads: m.threads,
             agent: m.agent,
             kernels: m.kernels,
-            gpuKinds: m.gpuKinds,
+            gpuKinds: gpuKinds(m),
             executor: readExecutor(m.executor),
             computeModes: m.computeModes,
             computeMode: m.computeMode,
@@ -352,12 +355,12 @@ export async function startBackend({
         if (
           isComputeMode(m.computeMode) &&
           peer.info.computeModes?.includes(m.computeMode) &&
-          validAvailability(m.threads, m.kernels, true, m.gpuKinds)
+          validAvailability(m.threads, m.kernels, true, m.gpuMask)
         ) {
           cluster.updateCompute(peer, {
             threads: m.threads,
             kernels: m.kernels,
-            gpuKinds: m.gpuKinds,
+            gpuKinds: gpuKinds(m),
             executor: readExecutor(m.executor),
             computeMode: m.computeMode,
             computeError: typeof m.computeError === 'string' ? m.computeError.slice(0, 240) : undefined,
