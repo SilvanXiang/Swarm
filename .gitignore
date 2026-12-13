@@ -3,6 +3,7 @@ dist-sdk/
 release-artifacts/
 *.log
 *.tgz
+*.swarm
 .env
 .env.*
 !.env.example

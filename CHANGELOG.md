@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.2.0-rc5 development
+
+- Add pause and resume to the host console and public cluster handle.
+- Add optional binary reducer snapshots, manual and periodic saves, and same-host restore before workers connect.
+- Persist the unconfirmed units separately from accepted work. Check the workload, kernel and asset fingerprints, codec version, coverage and file digest before dispatch.
+- Expose restored cost and units separately from work credited to the current participants.
+
 ## 0.2.0-rc4 development
 
 - Add opt-in CPU and WebGPU scheduling per executor in Elastic mode, sharing a single network budget per device.

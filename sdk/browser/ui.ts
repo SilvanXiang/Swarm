@@ -42,6 +42,7 @@ const workload = select<HTMLSelectElement>('workload');
 const paramsInput = select<HTMLTextAreaElement>('params');
 const mode = select<HTMLSelectElement>('mode');
 const start = select<HTMLButtonElement>('start');
+const pause = select<HTMLButtonElement>('pause');
 const stop = select<HTMLButtonElement>('stop');
 const runSection = select('run');
 const runTitle = select('run-title');
@@ -133,9 +134,10 @@ function renderRun(run: State['run'], online: boolean) {
   if (!run) return;
   runTitle.textContent = online ? 'Current run' : 'Last run snapshot';
   job.textContent = (workloads.get(run.job.kind)?.label ?? run.job.kind) + ' · Run ' + run.id;
-  status.textContent = run.error ? 'Failed' : run.stopped ? 'Stopped' : run.finished ? 'Complete' : online ? 'Running' : 'Last seen running';
-  runError.textContent = run.error ?? '';
-  runError.hidden = !run.error;
+  status.textContent = run.error ? 'Failed' : run.stopped ? 'Stopped' : run.finished ? 'Complete' :
+    run.paused ? (online ? 'Paused' : 'Last seen paused') : (online ? 'Running' : 'Last seen running');
+  runError.textContent = run.error ?? (run.checkpointError ? 'Checkpoint failed · ' + run.checkpointError : '');
+  runError.hidden = !runError.textContent;
   progress.max = Math.max(1, run.total);
   progress.value = run.finished && !run.error && !run.stopped ? run.total : run.completed;
   counts.textContent =
@@ -195,6 +197,9 @@ function render() {
   start.disabled = !online || sending || !workloads.size;
   stop.hidden = !busy;
   stop.disabled = !online || !view.setup || sending;
+  pause.hidden = !busy;
+  pause.disabled = stop.disabled;
+  pause.textContent = view.state.run?.paused ? 'Resume' : 'Pause';
   renderRun(view.state.run, online);
   renderDevices(view.state, view.id, online);
   if (view.setup && view.setup.token !== setupToken) void loadHost(view.setup);
@@ -238,6 +243,12 @@ form.addEventListener('submit', (event) => {
     client.start({ kind: workload.value, params: readParams(), mode: executorAware ? 'elastic' : mode.value,
       executorAware, scope: 'all' }),
   );
+});
+pause.addEventListener('click', () => {
+  const run = client.get().state.run;
+  if (run && !run.finished) void command(async () => {
+    await client.api('/api/' + (run.paused ? 'resume' : 'pause') + '?run=' + run.id, { method: 'POST' });
+  });
 });
 stop.addEventListener('click', () => {
   const run = client.get().state.run;

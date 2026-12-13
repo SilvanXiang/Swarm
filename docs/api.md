@@ -4,7 +4,7 @@ Import `createCluster` and `defineWorkload` from `@computerization/swarm` in a N
 
 ## `createCluster(options)`
 
-The signature is `createCluster(options: ClusterOptions): Promise<Cluster>`. It creates a coordinator and opens its HTTP and WebSocket listener, with optional TLS for browser WebGPU.
+The signature is `createCluster(options: ClusterOptions): Promise<RecoverableCluster>`. It creates a coordinator and opens its HTTP and WebSocket listener, with optional TLS for browser WebGPU.
 
 | Option | Type | Description |
 | --- | --- | --- |
@@ -18,7 +18,7 @@ The host opens the returned loopback URL. On the LAN, invited browsers use the s
 
 ## Cluster handle
 
-RC3 broadcasts a terminal snapshot when a run completes, fails or stops. During normal shutdown the coordinator waits up to 1.5 seconds for a WebSocket close handshake. An unreachable browser may retain an earlier snapshot. Use the coordinator report to confirm completion.
+Swarm broadcasts a terminal snapshot when a run completes, fails or stops. During normal shutdown the coordinator waits up to 1.5 seconds for a WebSocket close handshake. An unreachable browser may retain an earlier snapshot. Use the coordinator report to confirm completion.
 
 | Member | Description |
 | --- | --- |
@@ -52,7 +52,41 @@ The request is asynchronous. Check `state()` for the reported `computeMode`, rea
 
 When exactly one GPU kernel is registered, a WebGPU slot reports readiness after its factory resolves. This keeps shader compilation outside the first lease timeout. With multiple GPU kernels, factories load on first dispatch to avoid initializing unrelated workloads.
 
-## Executor-aware scheduling (RC4 development)
+## Checkpoint and recovery
+
+`createCluster()` returns a `Promise<RecoverableCluster>`. It extends the existing `Cluster` type. Ordinary workloads need no changes. All methods below are on the returned handle.
+
+| Method | Behavior |
+| --- | --- |
+| `pause(id): boolean` | Stop issuing leases for the active run. Already assigned work may finish. A final result can complete a paused run. |
+| `resume(id): boolean` | Resume dispatch. Calling this on an active run also rechecks a waiting plan. Both methods return false for missing, stale or finished IDs. |
+| `checkpoint(id, path): Promise<void>` | Save the active or completed reduction to a local file. Rejects stale IDs, cancelled or failed runs, overlapping saves and workloads without a codec. |
+| `restore(path, options?): Promise<number>` | Load an idle coordinator from a snapshot and return a new run ID. Workers may join later. The saved scheduling mode, scope and routing are used unless overridden with `RunOptions`. |
+
+A reducer can opt in with `checkpoint: CheckpointCodec`. The codec's `version` is a string of 1–128 characters. Bump it when changing the reduction logic or state layout. `save()` synchronously returns an array of byte views. The SDK copies those views before yielding to disk I/O. `restore(parts)` synchronously validates and reloads that state into a fresh reducer. For example, a reducer whose state is a fixed-size byte array named `values` can use the following property.
+
+```js
+checkpoint: {
+  version: 'values/v1',
+  save: () => [values],
+  restore(parts) {
+    if (parts.length !== 1 || parts[0].length !== values.length) {
+      throw new Error('Incompatible stored values')
+    }
+    values.set(parts[0])
+  }
+}
+```
+
+For periodic snapshots pass `{ checkpoint: { path: './state/run.swarm', everyMs: 15000 } }` to `start` or `restore`. The timer saves after progress and stops when the run ends. Automatic write failure disables the timer for that run and appears in `state().run.checkpointError`. The run continues. Use a manual save to retry. Await the manual save before stopping if you need a final checkpoint. The file path and timer are supplied only by the Node caller. They are never restored from disk or taken from HTTP requests.
+
+The file contains a versioned header, bounded JSON metadata (2 MiB), binary state and a SHA-256 checksum. The SDK syncs a sibling temporary file before replacing the destination. Use one process per path and trusted local storage. The format covers process restarts on the same host. It assumes a filesystem that supports atomic replacement. Snapshot memory scales with reducer state plus unresolved units. Existing sessions and credentials are discarded. Reopen the new invitation after restarting.
+
+At capture the SDK records the first untouched index and the sorted unresolved indices below it, including leased ranges and returned work. The remaining indices below the frontier have already been resolved. The SDK validates coverage, job, counts, codec version and worker and asset hashes before dispatching. The restored reducer must also reconstruct any state used by `plan` and `range`. Keep `finish()` repeatable because restoring a complete snapshot calls it again. This mechanism covers the reducer's state and does not transactionally replay external side effects.
+
+`run.completed` and `run.units` include prior work. `run.restoredCost` and `run.restoredUnits` identify the preexisting contribution. Lease timings, reissues and device credits cover only the current session.
+
+## Executor-aware scheduling
 
 Use `cluster.start(kind, params, { mode: 'elastic', executorAware: true })` for separate CPU and GPU queue capacities, rate measurements and lease lengths. Only ready executors that support the current workload receive targeted work. Both use the same device ID, RTT, upload rate and outstanding upload volume. The default is `false`. Existing clients without targeted dispatch support keep device-level scheduling even when this option is enabled.
 
@@ -139,6 +173,7 @@ The SDK includes the web console. The following loopback endpoints support that 
 | `GET /api/state` | Device and run state. |
 | `GET /api/report` | Completed run report, or `409` if unavailable. |
 | `POST /api/stop?run=<id>` | `204` for the matching run and `409` for a stale or unknown run. |
+| `POST /api/pause?run=<id>` or `POST /api/resume?run=<id>` | `204` for the active run and `409` if the ID does not match an active run. |
 | `POST /api/devices/<id>/compute-mode` | Takes JSON `{ mode }` and returns `202` when sent to the browser or `409` when the mode is unavailable. |
 
 [Build a workload](workload.md) · [Architecture and protocol](runtime.md)

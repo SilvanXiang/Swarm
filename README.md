@@ -14,10 +14,10 @@ Start a Node.js coordinator, open its host console, and scan the invitation on d
 
 ## Install the SDK
 
-Use **Node.js 22.18 or later** on the host. Install the SDK tarball from GitHub Releases in an existing npm project.
+Use **Node.js 22.18 or later** on the host. This development branch uses a local archive. From the SDK checkout run `npm ci` and `npm run pack:sdk`, then install that archive in your application.
 
 ```sh
-npm install https://github.com/SilvanXiang/Swarm/releases/download/v0.2.0-rc3/computerization-swarm-0.2.0-rc3.tgz
+npm install /path/to/release-artifacts/computerization-swarm-0.2.0-rc5.dev.0.tgz
 ```
 
 If you have a local copy of the tarball, pass its file path to `npm install`. Import `createCluster` and `defineWorkload` from `@computerization/swarm` in a Node.js ES module. The [custom workload tutorial](docs/workload.md) provides a complete worker and reducer you can copy into your project.
@@ -26,15 +26,16 @@ After starting the cluster, open the printed loopback URL on the host. Use **Joi
 
 ## What Swarm supports
 
-The RC4 development branch adds [opt-in executor-aware Elastic scheduling and shared worker assets](docs/api.md#executor-aware-scheduling-rc4-development). To try the development build locally, run `npm ci` and `npm run pack:sdk` here, then install the resulting archive in a separate project.
+The RC5 development branch adds [same-host checkpoint recovery](docs/api.md#checkpoint-and-recovery) to the [executor-aware scheduler and shared worker assets](docs/api.md#executor-aware-scheduling).
 
 - A Node.js cluster API and built-in web console with QR invitations for a trusted LAN.
 - JavaScript ES modules loaded into browser Web Workers and paired with host-side reducers.
 - Elastic range scheduling, adaptive and fixed round-robin dispatch, and heartbeat-based failure recovery.
 - Optional hardware WebGPU kernels, mixed execution and live device-mode changes on the same connection.
-- Cancellation, progress telemetry, and reports for successful runs.
+- Pause, resume, cancellation, progress telemetry and reports for successful runs.
+- Optional reducer checkpoints with restart on the same host.
 
-This branch tracks RC4 development. The coordinator holds one active batch run in memory at a time. Use trusted LAN participants and workloads that can be split and safely retried. Hardware WebGPU on guest devices requires trusted HTTPS.
+The coordinator holds one active batch run at a time. Use trusted LAN participants and workloads that can be split and safely retried. Hardware WebGPU on guest devices requires trusted HTTPS.
 
 ## Build from source
 

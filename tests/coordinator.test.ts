@@ -300,6 +300,50 @@ test('an online device changes compute capacity and selectively returns a lease'
   assert.deepEqual(host.link.take(), []);
 });
 
+test('snapshot coverage includes revoked and live ranges, omits skipped work, and restores before peers join', () => {
+  const runtime = new Coordinator(() => 0);
+  const origin = connect(runtime, 'host', 3);
+  const work = createWorkload(CHUNK * 128);
+  const workload: Workload = {
+    ...work,
+    plan: { ready: () => true, input: () => undefined, skip: () => 12 },
+    unit: (i) => i < 12 ? { cost: 0, bytes: 0 } : work.unit(i),
+    range: {
+      maxUnits: () => 8,
+      measure: (_, count) => ({ cost: count * CHUNK, bytes: 4 }),
+      merge: () => true,
+    },
+  };
+  const id = runtime.start(workload, 'elastic', 'all');
+  origin.peer.speed = 200;
+  runtime.pump();
+  const [a, b, c] = origin.link.take();
+  assert.equal(a.count, 8);
+  runtime.pause(id, true);
+  runtime.release(origin.peer, id, a.task, a.lease);
+  runtime.result(origin.peer, packet(id, b, 1));
+  const snapshot = runtime.capture(id);
+  assert.equal(snapshot.units, 20);
+  assert.equal(snapshot.completed, CHUNK * 8);
+  assert.deepEqual(snapshot.pending, [a, c].flatMap(x => Array.from({ length: 8 }, (_, i) => x.task + i)));
+  const restart = new Coordinator(() => 0);
+  const next = restart.start(workload, 'round-robin', 'all', false, snapshot);
+  const worker = connect(restart, 'host', 2);
+  const accepted = new Set<number>();
+  for (let i = 0; i < 32 && !restart.state().run?.finished; i++) {
+    restart.pump();
+    for (const unit of worker.link.take()) {
+      assert.ok(unit.task >= 12 && (unit.task < b.task || unit.task >= c.task));
+      assert.ok(!accepted.has(unit.task));
+      accepted.add(unit.task);
+      restart.result(worker.peer, packet(next, unit, 1));
+    }
+  }
+  assert.equal(accepted.size, 108);
+  assert.equal(restart.state().run!.units, 128);
+  assert.equal(restart.state().run!.completed, 116 * CHUNK);
+});
+
 test('a revoked variable range is resized without losing or crediting an atom twice', () => {
   const runtime = new Coordinator(() => 0);
   const host = connect(runtime, 'host');

@@ -269,6 +269,10 @@ export async function startBackend({
     const link: Link = {
       send(msg) {
         if (ws.readyState === WebSocket.OPEN) {
+          // Filesystem errors can include host-local paths.
+          if (msg.type === 'state' && msg.state.run?.checkpointError && !peer?.info.host) {
+            msg = { ...msg, state: { ...msg.state, run: { ...msg.state.run, checkpointError: 'Host storage error' } } };
+          }
           const data = JSON.stringify(msg);
           peer?.traffic(cluster.clock(), Buffer.byteLength(data), false);
           ws.send(data);

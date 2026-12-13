@@ -205,12 +205,23 @@ export class Peer implements Candidate, GrainCandidate {
     };
   }
 }
+export interface RunProgress {
+  next: number;
+  pending: number[];
+  units: number;
+  completed: number;
+}
+
 export interface ActiveRun {
   id: number;
   workload: Workload;
   mode: Mode;
   scope: Scope;
   executorAware: boolean;
+  paused: boolean;
+  restoredUnits: number;
+  restoredCost: number;
+  checkpointError?: string;
   next: number;
   returned: number[];
   units: number;
@@ -319,14 +330,34 @@ export class Coordinator {
     this.returnLease(run, p, task, lease);
     this.requestPump();
   }
-  start(workload: Workload, mode: Mode, scope: Scope, executorAware = false) {
+  capture(id: number): RunProgress {
+    const r = this.run;
+    if (!r || id !== r.id || r.error || r.stopped) throw new Error('No matching recoverable run');
+    // Everything before next has been accepted or skipped except these holes.
+    const pending = r.returned.slice();
+    for (const peer of this.peers.values()) {
+      for (const [first, { grain }] of peer.leases) {
+        for (let offset = 0; offset < grain.count; offset++) pending.push(first + offset);
+      }
+    }
+    pending.sort((a, b) => a - b);
+    return { next: r.next, pending, units: r.units, completed: r.completed };
+  }
+  pause(id: number, paused: boolean) {
+    const r = this.run;
+    if (!r || id !== r.id || r.end !== null) return false;
+    r.paused = paused;
+    if (!paused) this.requestPump();
+    return true;
+  }
+  start(workload: Workload, mode: Mode, scope: Scope, executorAware = false, restore?: RunProgress) {
     if (this.run && this.run.end === null) throw new Error('A job is already running');
     const ready = [...this.peers.values()].some(
       (p) =>
         p.link && p.threads > 0 && p.info.kernels.includes(workload.job.kind) &&
         (scope === 'all' || p.info.host),
     );
-    if (!ready) throw new Error('No compatible worker is connected');
+    if (!ready && !restore) throw new Error('No compatible worker is connected');
     const start = this.clock();
     for (const p of this.peers.values()) p.reset(start);
     this.scheduler.cursor = 0;
@@ -336,10 +367,13 @@ export class Coordinator {
       mode,
       scope,
       executorAware,
-      next: 0,
-      returned: [],
-      units: 0,
-      completed: 0,
+      paused: false,
+      restoredUnits: restore?.units ?? 0,
+      restoredCost: restore?.completed ?? 0,
+      next: restore?.next ?? 0,
+      returned: restore?.pending.slice().reverse() ?? [],
+      units: restore?.units ?? 0,
+      completed: restore?.completed ?? 0,
       reissued: 0,
       reissuedCost: 0,
       dispatches: 0,
@@ -368,6 +402,7 @@ export class Coordinator {
     return true;
   }
   private endWork(run: ActiveRun) {
+    run.paused = false;
     run.end ??= this.clock();
     run.returned.length = 0;
     for (const p of this.peers.values()) {
@@ -421,7 +456,11 @@ export class Coordinator {
   }
   pump() {
     const r = this.run;
-    if (!r || r.end !== null) return;
+    if (!r || r.end !== null || r.paused) return;
+    if (r.units === r.workload.count) {
+      this.finalize(r, this.clock());
+      return;
+    }
     const peers = [...this.peers.values()].filter((p) => p.link && this.eligible(p, r));
     const targets: (Peer | ExecutorPool)[] = [];
     for (const p of peers) {
@@ -592,6 +631,7 @@ export class Coordinator {
     const end = this.clock();
     run.end = end;
     run.finalizeMs = end - now;
+    run.paused = false;
     run.finalDevices = [...this.peers.values()].map((peer) => ({
       ...peer.view(end),
       executors: { cpu: { ...peer.cpu.stats }, webgpu: { ...peer.webgpu.stats } },
@@ -649,6 +689,10 @@ export class Coordinator {
       mode: r.mode,
       scope: r.scope,
       executorAware: r.executorAware,
+      paused: r.paused,
+      restoredUnits: r.restoredUnits,
+      restoredCost: r.restoredCost,
+      checkpointError: r.checkpointError,
       finished: r.end !== null,
       stopped: r.stopped,
       error: r.error,

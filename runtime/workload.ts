@@ -21,6 +21,13 @@ export interface WorkloadPlan {
   skip?(index: number): number;
 }
 
+/** Synchronous reducer state at a single acceptance boundary. */
+export interface CheckpointCodec {
+  readonly version: string;
+  save(): readonly Uint8Array[];
+  restore(parts: readonly Uint8Array[]): void;
+}
+
 /** A unit is identified by its integer index. Cost is useful work in workload-defined units. */
 export interface Workload {
   readonly job: Job;
@@ -29,6 +36,7 @@ export interface Workload {
   unit(index: number): UnitCost;
   readonly range?: WorkloadRange;
   readonly plan?: WorkloadPlan;
+  readonly checkpoint?: CheckpointCodec;
   /** Validate the entire payload before mutating the reduction. */
   merge(index: number, payload: DataView, device: number): boolean;
   finish(): string;

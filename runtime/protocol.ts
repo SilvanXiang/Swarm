@@ -90,6 +90,10 @@ export interface RunView {
   computeMs: number;
   leaseOverheadMs?: number;
   executorAware?: boolean;
+  paused?: boolean;
+  restoredUnits?: number;
+  restoredCost?: number;
+  checkpointError?: string;
   finalizeMs: number;
   late: number;
   digest: string | null;

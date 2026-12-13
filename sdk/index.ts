@@ -1,5 +1,7 @@
 import { readFile } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
+import { loadSnapshot, saveSnapshot, type Snapshot } from './checkpoint.ts';
 import QRCode from 'qrcode';
 import { json, startBackend } from '../server/backend.ts';
 import {
@@ -15,11 +17,11 @@ import {
   type ExecutorKind,
   type ExecutorStats,
 } from '../runtime/protocol.ts';
-import type { UnitCost, Workload, WorkloadPlan, WorkloadRange } from '../runtime/workload.ts';
+import type { CheckpointCodec, UnitCost, Workload, WorkloadPlan, WorkloadRange } from '../runtime/workload.ts';
 
 export type {
   ComputeMode, ExecutorInfo, ExecutorKind, ExecutorStats, Job, Mode, Scope, State, RunView, DeviceView,
-  Workload, WorkloadPlan, WorkloadRange, UnitCost,
+  Workload, WorkloadPlan, WorkloadRange, UnitCost, CheckpointCodec,
 };
 export type Parameters = Job['params'];
 
@@ -43,6 +45,8 @@ export interface RunOptions {
   mode?: Mode;
   scope?: Scope;
   executorAware?: boolean;
+  /** Node only. Write after progress, never concurrently. */
+  checkpoint?: { path: string; everyMs: number };
 }
 export interface Invitation {
   name: string;
@@ -63,6 +67,12 @@ export interface Cluster {
   setComputeMode(deviceId: number, mode: ComputeMode): boolean;
   report(): ClusterReport | null;
   close(): Promise<void>;
+}
+export interface RecoverableCluster extends Cluster {
+  pause(runId: number): boolean;
+  resume(runId: number): boolean;
+  checkpoint(runId: number, path: string): Promise<void>;
+  restore(path: string, options?: RunOptions): Promise<number>;
 }
 
 export function defineWorkload(definition: WorkloadDefinition): WorkloadDefinition {
@@ -119,6 +129,7 @@ function boundedWorkload(definition: WorkloadDefinition, params: Parameters): Wo
     job: workload.job,
     count: workload.count,
     totalCost: workload.totalCost,
+    checkpoint: workload.checkpoint,
     unit(index) {
       const unit = workload.unit(index);
       if (
@@ -147,7 +158,7 @@ export async function createCluster({
   tls,
   inviteHost,
   workloads,
-}: ClusterOptions): Promise<Cluster> {
+}: ClusterOptions): Promise<RecoverableCluster> {
   if (!Number.isInteger(port) || port < 0 || port > 65535) throw new RangeError('Port must be 0–65535');
   if (bind !== '127.0.0.1' && bind !== '0.0.0.0') throw new TypeError('Unsupported bind address');
   if (!Array.isArray(workloads) || workloads.length < 1 || workloads.length > 16) {
@@ -156,6 +167,7 @@ export async function createCluster({
   const registry = new Map<string, WorkloadDefinition>();
   const kernels = new Map<string, Uint8Array>();
   const assets = new Map<string, Uint8Array>();
+  const artifacts = new Map<string, string>();
   const gpuKinds: string[] = [];
   for (const workload of workloads as readonly WorkloadDefinition[]) {
     if (
@@ -169,21 +181,23 @@ export async function createCluster({
       throw new TypeError('Workload label must be 1–100 characters');
     }
     registry.set(workload.kind, { ...workload, defaults: readParams(workload.defaults) });
+    const fingerprint = createHash('sha256');
     for (const path of workload.workerAssets ?? []) {
       const bytes = await readFile(path);
-      assets.set(workerAssetPath(bytes), bytes);
+      const asset = workerAssetPath(bytes);
+      assets.set(asset, bytes);
+      fingerprint.update(asset);
     }
-    kernels.set(
-      '/sdk/kernel/' + encodeURIComponent(workload.kind) + '.js',
-      await readFile(workload.workerFile),
-    );
+    const cpu = await readFile(workload.workerFile);
+    kernels.set('/sdk/kernel/' + encodeURIComponent(workload.kind) + '.js', cpu);
+    fingerprint.update('cpu').update(createHash('sha256').update(cpu).digest());
     if (workload.gpuWorkerFile !== undefined) {
-      kernels.set(
-        '/sdk/gpu-kernel/' + encodeURIComponent(workload.kind) + '.js',
-        await readFile(workload.gpuWorkerFile),
-      );
+      const gpu = await readFile(workload.gpuWorkerFile);
+      kernels.set('/sdk/gpu-kernel/' + encodeURIComponent(workload.kind) + '.js', gpu);
+      fingerprint.update('gpu').update(createHash('sha256').update(gpu).digest());
       gpuKinds.push(workload.kind);
     }
+    artifacts.set(workload.kind, fingerprint.digest('hex'));
   }
   const descriptors = [...registry.values()].map(({ kind, label, defaults }) => ({
     kind,
@@ -264,6 +278,11 @@ export async function createCluster({
           return true;
         }
       }
+      if (req.method === 'POST' && (path === '/api/pause' || path === '/api/resume')) {
+        if (setPaused(Number(url.searchParams.get('run')), path === '/api/pause')) res.writeHead(204).end();
+        else json(res, 409, { error: 'No matching active run' });
+        return true;
+      }
       if (req.method !== 'POST' || path !== '/api/start') return false;
       let raw = '';
       for await (const chunk of req) {
@@ -285,11 +304,41 @@ export async function createCluster({
     },
   });
 
-  function start(
-    kind: string,
-    params?: Parameters,
-    { mode = 'adaptive', scope = 'all', executorAware = false }: RunOptions = {},
-  ) {
+  let closing: Promise<void> | undefined;
+  let restoring = false;
+  let writing: Promise<void> | undefined;
+  let timer: ReturnType<typeof setInterval> | undefined;
+  let sourceParams: Parameters;
+  backend.cluster.onTerminal = () => {
+    clearInterval(timer);
+    backend.sendState();
+  };
+  function setPaused(id: number, paused: boolean) {
+    const matched = backend.cluster.pause(id, paused);
+    if (matched) backend.sendState();
+    return matched;
+  }
+  async function checkpoint(id: number, path: string) {
+    if (closing || restoring || writing) throw new Error('Checkpoint storage is busy or closing');
+    const progress = backend.cluster.capture(id);
+    const run = backend.cluster.run!;
+    const { job, checkpoint: codec, count, totalCost } = run.workload;
+    if (!codec) throw new Error('This workload has no checkpoint codec');
+    writing = saveSnapshot(path, {
+      job, params: sourceParams, mode: run.mode, scope: run.scope, executorAware: run.executorAware,
+      codec: codec.version, artifacts: artifacts.get(job.kind)!, count, totalCost, progress, parts: codec.save(),
+    });
+    try {
+      await writing;
+      run.checkpointError = undefined;
+    } finally {
+      writing = undefined;
+    }
+  }
+  function begin(kind: string, params: Parameters, options: RunOptions, snapshot?: Snapshot) {
+    if (closing) throw new Error('Cluster is closing');
+    if (backend.cluster.run?.end === null) throw new Error('A job is already running');
+    const { mode = 'adaptive', scope = 'all', executorAware = false, checkpoint: schedule } = options;
     const definition = registry.get(kind);
     if (!definition) throw new TypeError('Unknown workload: ' + kind);
     if (!['adaptive', 'round-robin', 'elastic'].includes(mode) || !['all', 'host'].includes(scope)) {
@@ -297,16 +346,61 @@ export async function createCluster({
     }
     if (typeof executorAware !== 'boolean' || (executorAware && mode !== 'elastic'))
       throw new TypeError('executorAware requires Elastic scheduling and a boolean flag');
-    const id = backend.cluster.start(
-      boundedWorkload(definition, { ...definition.defaults, ...readParams(params) }),
-      mode,
-      scope,
-      executorAware,
-    );
+    if (schedule && (!schedule.path || typeof schedule.path !== 'string' ||
+        !Number.isInteger(schedule.everyMs) || schedule.everyMs < 1 || schedule.everyMs > 2_147_483_647))
+      throw new TypeError('Provide a checkpoint path and a positive interval in milliseconds');
+    const input = snapshot ? params : { ...definition.defaults, ...params };
+    const workload = boundedWorkload(definition, { ...input });
+    const codec = workload.checkpoint;
+    if (codec && (typeof codec.version !== 'string' || !codec.version || codec.version.length > 128))
+      throw new TypeError('A checkpoint codec needs a version of 1–128 characters');
+    if (schedule && !codec) throw new Error('This workload has no checkpoint codec');
+    if (snapshot) {
+      if (!codec || snapshot.codec !== codec.version || snapshot.count !== workload.count ||
+          snapshot.totalCost !== workload.totalCost || !isDeepStrictEqual(snapshot.job, workload.job))
+        throw new Error('Checkpoint is incompatible with the workload, settings or codec');
+      codec.restore(snapshot.parts);
+    }
+    const id = backend.cluster.start(workload, mode, scope, executorAware, snapshot?.progress);
+    sourceParams = input;
+    if (schedule) {
+      const run = backend.cluster.run!;
+      let saved = run.units;
+      const tick = setInterval(() => {
+        if (writing || run.units === saved) return;
+        saved = run.units;
+        void checkpoint(id, schedule.path).catch(error => {
+          clearInterval(tick);
+          run.checkpointError = error instanceof Error ? error.message : String(error);
+        });
+      }, schedule.everyMs);
+      timer = tick;
+    }
     backend.sendState();
     return id;
   }
-  let closing: Promise<void> | undefined;
+  function start(kind: string, params?: Parameters, options: RunOptions = {}) {
+    if (restoring) throw new Error('A checkpoint is loading');
+    return begin(kind, readParams(params), options);
+  }
+  async function restore(path: string, options: RunOptions = {}) {
+    if (closing || restoring || writing || backend.cluster.run?.end === null)
+      throw new Error('Restore requires an idle cluster');
+    restoring = true;
+    try {
+      const data = await loadSnapshot(path);
+      const kind = data.job.kind;
+      if (data.artifacts !== artifacts.get(kind)) throw new Error('Checkpoint workload or worker assets changed');
+      const mode = options.mode ?? data.mode;
+      return begin(kind, readParams(data.params), {
+        mode, scope: options.scope ?? data.scope,
+        executorAware: options.executorAware ?? (mode === 'elastic' && data.executorAware),
+        checkpoint: options.checkpoint,
+      }, data);
+    } finally {
+      restoring = false;
+    }
+  }
   return {
     port: backend.port,
     url: backend.url,
@@ -319,6 +413,10 @@ export async function createCluster({
     state: () => backend.cluster.state(),
     setComputeMode: backend.setComputeMode,
     start,
+    pause: (id) => setPaused(id, true),
+    resume: (id) => setPaused(id, false),
+    checkpoint,
+    restore,
     stop(runId) {
       const matched = backend.cluster.stop(runId);
       if (matched) backend.sendState();
@@ -332,7 +430,7 @@ export async function createCluster({
     close() {
       if (!closing) {
         if (backend.cluster.run) backend.cluster.stop(backend.cluster.run.id);
-        closing = backend.close();
+        closing = Promise.all([backend.close(), writing]).then(() => undefined);
       }
       return closing;
     },

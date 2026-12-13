@@ -4,13 +4,13 @@ This example uses only the public SDK. A browser computes sums of squares in ind
 
 ## 1. Install
 
-Create a fresh project with Node.js 22.18 or later.
+Build the local RC5 archive with `npm ci` followed by `npm run pack:sdk`. Create a fresh consumer project with Node.js 22.18 or later.
 
 ```sh
 mkdir swarm-sum
 cd swarm-sum
 npm init -y
-npm install https://github.com/SilvanXiang/Swarm/releases/download/v0.1.0/computerization-swarm-0.1.0.tgz
+npm install /path/to/release-artifacts/computerization-swarm-0.2.0-rc5.dev.0.tgz
 ```
 
 ## 2. Write the worker
@@ -53,6 +53,21 @@ const workload = defineWorkload({
       job: { kind: 'sum-squares-v1', params: { batches, width } },
       count: batches,
       totalCost: batches * width,
+      checkpoint: {
+        version: 'sum/f64-le/v1',
+        save() {
+          const bytes = new Uint8Array(8);
+          new DataView(bytes.buffer).setFloat64(0, sum, true);
+          return [bytes];
+        },
+        restore(parts) {
+          if (parts.length !== 1 || parts[0].length !== 8) throw new Error('Unexpected saved state');
+          const bytes = parts[0];
+          const value = new DataView(bytes.buffer, bytes.byteOffset, 8).getFloat64(0, true);
+          if (!Number.isSafeInteger(value) || value < 0) throw new Error('Invalid sum');
+          sum = value;
+        },
+      },
       unit: () => ({ cost: width, bytes: 8 }),
       merge(_index, payload) {
         const result = payload.getFloat64(0, true);
@@ -84,5 +99,18 @@ To control runs from Node.js, open a compatible browser, then call `cluster.star
 - Return exactly the byte count declared by `unit()`. Decode byte order explicitly and reject invalid values before changing reducer state.
 - Keep the result state reproducible across completion order. For floating-point aggregation, consider storing partials by index and combining them in that deterministic order.
 - Test the distributed answer against a serial reference. Check joining and leaving during a run, then compare activity and elapsed time on hardware and network conditions you can describe.
+
+## Restore a run
+
+The optional codec above saves only the sum. Swarm records which indices remain unresolved. To capture a run started from the console, call the following in your host application while the run is active or after completion.
+
+```js
+const run = cluster.state().run;
+if (run && !run.stopped && !run.error) {
+  await cluster.checkpoint(run.id, './sum.swarm');
+}
+```
+
+In a fresh process, register the same workload, then call `await cluster.restore('./sum.swarm')` before opening the host URL. Use the fresh invitation for any new browsers. A completed snapshot needs no further worker contributions. A partial snapshot resumes outstanding indices once workers connect.
 
 [Full API reference](api.md)
