@@ -15,6 +15,7 @@
 - Keep drained worker slots across short transport interruptions. Discard the old queue and terminate any lease still executing before the next socket opens.
 - Prefer useful lease sizes over tiny prefetches. Advertise GPU support with a 16-bit kernel mask in the existing control envelope.
 - Display the full roster on invited browsers and expose the per-executor option in the host scheduler selector.
+- Rotate WebGPU leases between co-located loopback clients reporting the same adapter under executor-aware scheduling.
 
 ## 0.2.0-rc3
 

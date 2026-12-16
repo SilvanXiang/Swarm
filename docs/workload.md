@@ -10,7 +10,7 @@ Build the local RC5 archive with `npm ci` followed by `npm run pack:sdk`. Create
 mkdir swarm-sum
 cd swarm-sum
 npm init -y
-npm install /path/to/release-artifacts/computerization-swarm-0.2.0-rc5.dev.0.tgz
+npm install /path/to/release-artifacts/computerization-swarm-0.2.0-rc5.dev.1.tgz
 ```
 
 ## 2. Write the worker

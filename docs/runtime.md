@@ -52,6 +52,8 @@ The [custom workload tutorial](workload.md) demonstrates the supported workload 
 
 ## Scheduling and telemetry
 
+With executor-aware Elastic scheduling, loopback clients reporting the same GPU adapter take turns submitting GPU leases. This prevents overlapping dispatches in separate browser contexts on the coordinator. CPU work, remote GPUs and distinct adapter names remain independent. Adapter strings can represent multiple identical GPUs. This policy is local to one coordinator and does not coordinate unrelated browser sessions.
+
 Fixed round robin walks eligible devices and uses a fixed queue per worker thread. Adaptive mode estimates device availability and transport time from accepted work, thread count, latency and an upload probe. Both schedulers process the same deterministic set of units. A task's cost is workload-defined and can represent pixels, points or terms.
 
 Dashboard throughput measures accepted work over a recent time window. Traffic counters cover WebSocket application messages. Asset downloads use HTTP. Reissued units may have been queued or partially executed before recovery.

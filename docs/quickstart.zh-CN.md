@@ -12,7 +12,7 @@ Swarm 把同一局域网上的设备组成一个临时计算集群。主机运�
 mkdir swarm-sum
 cd swarm-sum
 npm init -y
-npm install /path/to/release-artifacts/computerization-swarm-0.2.0-rc5.dev.0.tgz
+npm install /path/to/release-artifacts/computerization-swarm-0.2.0-rc5.dev.1.tgz
 ```
 
 请将路径换成本地安装包的位置。访客通过 WebGPU 参与计算时，需使用设备信任的 HTTPS 地址。

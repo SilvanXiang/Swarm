@@ -155,6 +155,36 @@ test('a delayed GPU can join, release work and drain without losing or double-co
   assert.equal(report.executors!.cpu.computeMs + report.executors!.webgpu.computeMs, run!.computeMs);
 });
 
+test('matching loopback GPUs rotate exclusive leases while CPUs and remote GPUs remain independent', () => {
+  const coordinator = new Coordinator();
+  const [a, b, remote, other] = ['host', 'tab', 'phone', 'different'].map(name => {
+    const client = connect(coordinator, name, 2, ['device', 'cpu']);
+    client.peer.info.local = name !== 'phone';
+    client.peer.info.executor = { kind: 'hybrid', adapter: name === 'different' ? 'B' : 'A', software: false };
+    client.peer.info.gpuKinds = [KIND];
+    client.peer.rtt = 100;
+    return client;
+  });
+  const id = coordinator.start(createWorkload(100 * CHUNK), 'elastic', 'all', true);
+  coordinator.pump();
+  const leases = a.link.take();
+  assert.deepEqual(leases.map(x => x.executor), ['cpu', 'webgpu']);
+  assert.deepEqual(b.link.take().map(x => x.executor), ['cpu']);
+  for (const client of [remote, other])
+    assert.ok(client.link.take().some(u => u.executor === 'webgpu'));
+  coordinator.result(a.peer, packet(id, leases[1], 1));
+  coordinator.pump();
+  const [second] = b.link.take();
+  assert.equal(second.executor, 'webgpu');
+  coordinator.updateCompute(b.peer, { threads: 1, kernels: [KIND], gpuKinds: [], executor: { kind: 'cpu' } });
+  coordinator.pump();
+  assert.equal(a.peer.webgpu.outstanding, 0);
+  coordinator.release(b.peer, id, second.task, second.lease);
+  coordinator.pump();
+  assert.ok(a.peer.webgpu.outstanding > 0);
+  coordinator.stop(id);
+});
+
 test('a wrong executor flag is rejected before reducing the result', () => {
   const coordinator = new Coordinator();
   const { peer, link } = connect(coordinator, 'host', 1, ['cpu']);

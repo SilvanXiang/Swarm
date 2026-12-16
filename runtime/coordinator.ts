@@ -26,6 +26,7 @@ export interface Link {
   close(code: number, reason: string): void;
 }
 export interface Registration {
+  local?: boolean;
   identity: string;
   name: string;
   host: boolean;
@@ -66,6 +67,8 @@ class Meter {
 }
 // CPU slots and the GPU have separate compute queues but share one network path.
 class ExecutorPool implements GrainCandidate {
+  lastLease = 0;
+  adapter?: string;
   readonly prefetchFullGrain = true;
   readonly peer: Peer;
   readonly kind: ExecutorKind;
@@ -463,11 +466,37 @@ export class Coordinator {
     }
     const peers = [...this.peers.values()].filter((p) => p.link && this.eligible(p, r));
     const targets: (Peer | ExecutorPool)[] = [];
+    const local = new Map<string, ExecutorPool[]>();
+    const shared = new Set<ExecutorPool>();
     for (const p of peers) {
       if (!r.executorAware || !p.info.gpuKinds) targets.push(p);
       else {
         if (p.cpu.threads) targets.push(p.cpu);
-        if (p.info.gpuKinds.includes(r.workload.job.kind)) targets.push(p.webgpu);
+        if (!p.info.gpuKinds.includes(r.workload.job.kind)) continue;
+        const gpu = p.info.executor;
+        if (p.info.local && gpu && gpu.kind !== 'cpu') {
+          const group = local.get(gpu.adapter) ?? [];
+          group.push(p.webgpu);
+          local.set(gpu.adapter, group);
+        } else targets.push(p.webgpu);
+      }
+    }
+    // Loopback browser profiles may share one physical adapter. Include leases
+    // draining after a mode change, even if their slot is no longer advertised.
+    for (const [adapter, group] of local) {
+      let draining = false;
+      for (const p of this.peers.values()) {
+        if (p.webgpu.outstanding && p.webgpu.adapter === adapter && !group.includes(p.webgpu)) {
+          draining = true;
+          break;
+        }
+      }
+      if (draining) continue;
+      if (group.length === 1) targets.push(group[0]);
+      else if (!group.some(pool => pool.outstanding)) {
+        const next = group.reduce((a, b) => a.lastLease <= b.lastLease ? a : b);
+        shared.add(next);
+        targets.push(next);
       }
     }
     const batches = new Map<Peer, Unit[]>();
@@ -534,6 +563,12 @@ export class Coordinator {
       const p = target instanceof Peer ? target : target.peer;
       const token = ++this.leaseSeq;
       const executor = target instanceof ExecutorPool ? target.kind : undefined;
+      if (target instanceof ExecutorPool && target.kind === 'webgpu') {
+        target.lastLease = token;
+        const gpu = p.info.executor;
+        target.adapter = p.info.local && gpu && gpu.kind !== 'cpu' ? gpu.adapter : undefined;
+        if (shared.has(target)) targets.splice(k, 1);
+      }
       if (executor) {
         p[executor].outstanding++;
         p[executor].outstandingCost += cost;

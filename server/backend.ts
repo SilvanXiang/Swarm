@@ -335,6 +335,7 @@ export async function startBackend({
             identity: host ? 'host' : m.identity,
             name: m.name,
             host,
+            local: loopback(req),
             threads: m.threads,
             agent: m.agent,
             kernels: m.kernels,

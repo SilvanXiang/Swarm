@@ -17,7 +17,7 @@ Start a Node.js coordinator, open its host console, and scan the invitation on d
 Use **Node.js 22.18 or later** on the host. This development branch uses a local archive. From the SDK checkout run `npm ci` and `npm run pack:sdk`, then install that archive in your application.
 
 ```sh
-npm install /path/to/release-artifacts/computerization-swarm-0.2.0-rc5.dev.0.tgz
+npm install /path/to/release-artifacts/computerization-swarm-0.2.0-rc5.dev.1.tgz
 ```
 
 If you have a local copy of the tarball, pass its file path to `npm install`. Import `createCluster` and `defineWorkload` from `@computerization/swarm` in a Node.js ES module. The [custom workload tutorial](docs/workload.md) provides a complete worker and reducer you can copy into your project.
