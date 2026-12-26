@@ -19,6 +19,24 @@ jobs:
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      # Keep the browser workload on pages/playground, outside SDK source releases.
+      - uses: actions/checkout@v4
+        with:
+          ref: 44056b4577471b3d4f6e9e05fa48f6dd5b461244
+          path: pages-source
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Build the browser demo
+        working-directory: pages-source
+        run: |
+          npm ci --omit=dev --ignore-scripts
+          npm ci --prefix playground --ignore-scripts
+          node playground/build.mjs
+          cp -R dist-pages/try ../site/
       - uses: actions/configure-pages@v5
       - run: |
           cp public/mark.svg site/mark.svg
