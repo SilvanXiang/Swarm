@@ -1,0 +1,78 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <meta name="description" content="Try Swarm in your browser. Invite a second device to render the Mandelbrot set together.">
+  <link rel="icon" href="../mark.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="./style.css">
+  <title>Try Swarm · Mandelbrot set</title>
+  <script type="module" src="./app.js"></script>
+</head>
+<body>
+  <header>
+    <a class="brand" href="../"><img src="../mark.svg" alt="">Swarm</a>
+    <span id="status" role="status">Connecting…</span>
+  </header>
+  <noscript>This demo needs JavaScript to run the calculation in your browser.</noscript>
+  <main>
+    <section id="host">
+      <div class="hero">
+        <div>
+          <h1>Mandelbrot set</h1>
+          <p>This tab hosts a private session. Render solo or invite devices to help.</p>
+        </div>
+        <button type="button" id="start" class="primary">Start render</button>
+        <button type="button" id="stop" hidden>Stop render</button>
+      </div>
+      <section id="invitation" aria-labelledby="invite-title">
+        <h2 id="invite-title">Invite a device</h2>
+        <div class="pair">
+          <img id="qr" alt="Scan to join this Swarm session" width="160" height="160">
+          <div>
+            <p>Scan with another device or share the link with someone you trust.</p>
+            <button type="button" id="copy">Copy link</button>
+          </div>
+        </div>
+        <input type="text" readonly id="invite" aria-label="Invitation link" spellcheck="false" placeholder="Preparing invitation…">
+      </section>
+    </section>
+    <section id="guest" class="hero" hidden>
+      <div>
+        <h1>Join the render</h1>
+        <p>Use this device’s CPU to calculate tiles of the Mandelbrot set. The host combines them into one image.</p>
+      </div>
+      <button type="button" id="join" class="primary">Join swarm</button>
+      <button type="button" id="leave" hidden>Leave swarm</button>
+    </section>
+    <p id="message" role="status"></p>
+    <section class="render" aria-label="Render progress">
+      <figure id="preview">
+        <canvas id="canvas" width="1920" height="1080" aria-label="Mandelbrot set rendered tile by tile"></canvas>
+        <figcaption><span id="imageLabel">Preview</span><span>1920 × 1080</span></figcaption>
+      </figure>
+      <progress id="progress" max="100" value="0" aria-label="Tiles completed"></progress>
+      <dl>
+        <div><dt>Progress</dt><dd id="percent">0%</dd></div>
+        <div><dt>Tiles</dt><dd id="tiles">–</dd></div>
+        <div><dt>Elapsed</dt><dd id="elapsed">00:00</dd></div>
+      </dl>
+    </section>
+    <section class="roster" aria-labelledby="devices-title">
+      <div class="section-title">
+        <h2 id="devices-title">Devices</h2>
+        <span id="count"></span>
+      </div>
+      <table>
+        <thead><tr><th>Device</th><th>Status</th><th>Tiles</th></tr></thead>
+        <tbody id="devices"></tbody>
+      </table>
+    </section>
+  </main>
+  <footer>
+    <p>Keep this tab open. For best results, use the same Wi-Fi. PeerJS Cloud helps browsers connect. They exchange work directly over WebRTC. <a href="./licenses.txt">Licenses</a></p>
+    <a href="https://github.com/SilvanXiang/Swarm" target="_blank" rel="noopener noreferrer">Swarm on GitHub ↗</a>
+  </footer>
+</body>
+</html>

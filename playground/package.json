@@ -1,0 +1,1 @@
+{"name":"swarm-pages","private":true,"type":"module","dependencies":{"esbuild":"0.28.2","peerjs":"1.5.5"}}

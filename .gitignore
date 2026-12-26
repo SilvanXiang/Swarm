@@ -11,3 +11,4 @@ release-artifacts/
 *.key
 *.pfx
 .DS_Store
+dist-pages/
