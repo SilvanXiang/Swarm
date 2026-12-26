@@ -24,7 +24,7 @@ jobs:
       # Keep the browser workload on pages/playground, outside SDK source releases.
       - uses: actions/checkout@v4
         with:
-          ref: b35cff1682000c1d7c878ab5d42b877cf7003e27
+          ref: 6ba52fe7bbc5c583881745fc477096fd3d71f2ea
           path: pages-source
           persist-credentials: false
       - uses: actions/setup-node@v4
