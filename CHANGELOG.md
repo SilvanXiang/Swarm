@@ -1,21 +1,12 @@
 # Changelog
 
-## 0.2.0-rc5 development
+## 0.2.0
 
-- Add pause and resume to the host console and public cluster handle.
-- Add optional binary reducer snapshots, manual and periodic saves, and same-host restore before workers connect.
-- Persist the unconfirmed units separately from accepted work. Check the workload, kernel and asset fingerprints, codec version, coverage and file digest before dispatch.
-- Expose restored cost and units separately from work credited to the current participants.
-
-## 0.2.0-rc4 development
-
-- Add opt-in CPU and WebGPU scheduling per executor in Elastic mode, sharing a single network budget per device.
-- Record accepted execution and lease overhead separately in final reports. Validate a targeted lease's executor before reduction.
-- Allow workloads to share immutable, content-addressed files across workers using `workerAssets` and `workerAssetPath`.
-- Keep drained worker slots across short transport interruptions. Discard the old queue and terminate any lease still executing before the next socket opens.
-- Prefer useful lease sizes over tiny prefetches. Advertise GPU support with a 16-bit kernel mask in the existing control envelope.
-- Display the full roster on invited browsers and expose the per-executor option in the host scheduler selector.
-- Rotate WebGPU leases between co-located loopback clients reporting the same adapter under executor-aware scheduling.
+- Run CPU and WebGPU work together on one device and switch modes without rejoining.
+- Let Elastic scheduling adjust batch sizes to compute speed, latency and available bandwidth.
+- Pause and resume jobs. Workloads with checkpoint support can continue after a host restart.
+- Share immutable assets across workers and track CPU and GPU contributions separately.
+- Show the full device list on every browser. When a dashboard disconnects, it labels remote workers as last seen.
 
 ## 0.2.0-rc3
 

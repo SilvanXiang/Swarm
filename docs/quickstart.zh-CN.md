@@ -1,21 +1,21 @@
 # Swarm 中文快速入门
 
-本分支为 RC5 开发版。它保留了 RC4 按执行器调度的功能，并支持在同一台主机重启后恢复计算。
+v0.2.0 支持同一设备的 CPU 和 GPU 协同计算，能根据算力和网络状况调整任务大小，也能在主机重启后从检查点恢复。
 
 Swarm 把同一局域网上的设备组成一个临时计算集群。主机运行 Node.js 协调器，参与设备通过浏览器加入，Web Worker 执行你提供的计算模块。
 
 ## 1. 安装 SDK
 
-主机需要 Node.js 22.18 或以上版本。在 SDK 仓库执行 `npm ci` 和 `npm run pack:sdk`。再到独立项目目录安装生成的本地包。
+主机需要 Node.js 22.18 或以上版本。在新项目中直接安装 GitHub Release 提供的 SDK。
 
 ```sh
 mkdir swarm-sum
 cd swarm-sum
 npm init -y
-npm install /path/to/release-artifacts/computerization-swarm-0.2.0-rc5.dev.1.tgz
+npm install https://github.com/SilvanXiang/Swarm/releases/download/v0.2.0/computerization-swarm-0.2.0.tgz
 ```
 
-请将路径换成本地安装包的位置。访客通过 WebGPU 参与计算时，需使用设备信任的 HTTPS 地址。
+访客通过 WebGPU 参与计算时，需使用设备信任的 HTTPS 地址。
 
 ## 2. 运行第一个任务
 

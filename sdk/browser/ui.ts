@@ -166,7 +166,8 @@ function renderDevices(state: State, id: number, online: boolean) {
       const row = document.createElement('tr');
       for (const value of [
         peer.name + (peer.host ? ' (host)' : peer.id === id ? ' (you)' : ''),
-        !online && peer.id !== id ? 'Last seen' : !online || !peer.online ? 'Offline' :
+        !peer.online || (!online && peer.id === id) ? 'Offline' :
+          !online ? 'Last seen' :
           peer.assigned ? 'Working' :
           peer.threads ? 'Ready' : peer.computeError ? 'Unavailable' : 'Initializing',
         peer.threads,

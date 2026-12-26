@@ -4,13 +4,13 @@ This example uses only the public SDK. A browser computes sums of squares in ind
 
 ## 1. Install
 
-Build the local RC5 archive with `npm ci` followed by `npm run pack:sdk`. Create a fresh consumer project with Node.js 22.18 or later.
+Create a fresh consumer project with Node.js 22.18 or later.
 
 ```sh
 mkdir swarm-sum
 cd swarm-sum
 npm init -y
-npm install /path/to/release-artifacts/computerization-swarm-0.2.0-rc5.dev.1.tgz
+npm install https://github.com/SilvanXiang/Swarm/releases/download/v0.2.0/computerization-swarm-0.2.0.tgz
 ```
 
 ## 2. Write the worker

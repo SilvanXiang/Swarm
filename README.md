@@ -14,10 +14,10 @@ Start a Node.js coordinator, open its host console, and scan the invitation on d
 
 ## Install the SDK
 
-Use **Node.js 22.18 or later** on the host. This development branch uses a local archive. From the SDK checkout run `npm ci` and `npm run pack:sdk`, then install that archive in your application.
+Use **Node.js 22.18 or later** on the host. Install the SDK directly from the GitHub release.
 
 ```sh
-npm install /path/to/release-artifacts/computerization-swarm-0.2.0-rc5.dev.1.tgz
+npm install https://github.com/SilvanXiang/Swarm/releases/download/v0.2.0/computerization-swarm-0.2.0.tgz
 ```
 
 If you have a local copy of the tarball, pass its file path to `npm install`. Import `createCluster` and `defineWorkload` from `@computerization/swarm` in a Node.js ES module. The [custom workload tutorial](docs/workload.md) provides a complete worker and reducer you can copy into your project.
@@ -26,7 +26,7 @@ After starting the cluster, open the printed loopback URL on the host. Use **Joi
 
 ## What Swarm supports
 
-The RC5 development branch adds [same-host checkpoint recovery](docs/api.md#checkpoint-and-recovery) to the [executor-aware scheduler and shared worker assets](docs/api.md#executor-aware-scheduling).
+In **v0.2.0**, one device can run CPU and WebGPU tasks together. [Elastic scheduling](docs/api.md#executor-aware-scheduling) adjusts batch sizes to measured speed and network conditions. [Checkpoints](docs/api.md#checkpoint-and-recovery) let you resume saved work after restarting the host.
 
 - A Node.js cluster API and built-in web console with QR invitations for a trusted LAN.
 - JavaScript ES modules loaded into browser Web Workers and paired with host-side reducers.
