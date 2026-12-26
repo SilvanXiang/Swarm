@@ -50,8 +50,9 @@
           <label
             >Load<select id="load">
               <option value="0">Standard</option>
-              <option value="1" selected>Heavy</option>
+              <option value="1">Heavy</option>
               <option value="2">Ultra</option>
+              <option value="3" selected>60s+</option>
             </select></label
           >
           <label id="engineField" hidden
@@ -118,7 +119,7 @@
             <dd id="percent">0%</dd>
           </div>
           <div>
-            <dt>Tiles</dt>
+            <dt id="tileLabel">Tiles</dt>
             <dd id="tiles">–</dd>
           </div>
           <div>
@@ -127,6 +128,7 @@
           </div>
         </dl>
         <p id="description"></p>
+        <p id="passes"></p>
       </section>
       <section class="roster">
         <div class="section-title">
@@ -144,6 +146,25 @@
           </thead>
           <tbody id="devices"></tbody>
         </table>
+        <div id="timing" hidden>
+          <h3>Device timing</h3>
+          <table>
+            <thead>
+              <tr>
+                <th>Device</th>
+                <th>GPU init</th>
+                <th>RTT</th>
+                <th>ms/tile</th>
+                <th>Tiles/s</th>
+              </tr>
+            </thead>
+            <tbody id="rates"></tbody>
+          </table>
+          <p>
+            GPU setup and round trip are in ms. Work time per tile includes GPU readback. Tiles/s counts
+            accepted work over the whole run.
+          </p>
+        </div>
       </section>
     </main>
     <footer class="wrap">

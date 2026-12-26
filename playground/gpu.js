@@ -1,5 +1,5 @@
 import { spheres, metals } from './studio.js';
-import { tw, th, bytes, position } from './scene.js';
+import { tw, th, bytes, position, jitter } from './scene.js';
 
 const source = `
 const spheres = array(${spheres.map((s) => 'vec4f(' + s + ')').join(',')});
@@ -45,7 +45,7 @@ fn trace(pixel: vec2f, index: f32) -> vec3f {
   }
   return vec3f(0.);
 }
-struct Job { origins: vec4u, side:u32 }
+struct Job { origins: vec4u, side:u32, offset:u32, shift:vec2f }
 @group(0) @binding(0) var<uniform> job: Job;
 @group(0) @binding(1) var<storage,read_write> rgba: array<u32>;
 @compute @workgroup_size(8,8)
@@ -56,7 +56,7 @@ fn main(@builtin(global_invocation_id) gid:vec3u) {
   var sum=vec3f(0.);
   for(var j=0u;j<job.side;j++){
     for(var i=0u;i<job.side;i++){
-      sum+=trace(pixel+(vec2f(f32(i),f32(j))+.5)/f32(job.side),f32(i+j*job.side));
+      sum+=trace(pixel+(vec2f(f32(i),f32(j))+job.shift)/f32(job.side),f32(job.offset+i+j*job.side));
     }
   }
   let c=sum/(255.*f32(job.side*job.side));
@@ -79,18 +79,18 @@ export async function initGpu() {
     layout: pipeline.getBindGroupLayout(0),
     entries: [uniform, output].map((buffer, binding) => ({ binding, resource: { buffer } })),
   });
-  return async (buffer, task, count, n) => {
-    device.queue.writeBuffer(
-      uniform,
-      0,
-      new Uint32Array([...position(task), ...position(task + 1), Math.sqrt(n)]),
-    );
+  const params = new Uint32Array(8);
+  const shift = new Float32Array(params.buffer, 24);
+  return async (buffer, task, count, n, pass) => {
+    params.set([...position(task), ...position(task + 1), Math.sqrt(n), pass * n]);
+    shift.set(jitter(pass));
+    device.queue.writeBuffer(uniform, 0, params);
     const encoder = device.createCommandEncoder();
-    const pass = encoder.beginComputePass();
-    pass.setPipeline(pipeline);
-    pass.setBindGroup(0, group);
-    pass.dispatchWorkgroups(Math.ceil(tw / 8), Math.ceil(th / 8), count);
-    pass.end();
+    const encoderPass = encoder.beginComputePass();
+    encoderPass.setPipeline(pipeline);
+    encoderPass.setBindGroup(0, group);
+    encoderPass.dispatchWorkgroups(Math.ceil(tw / 8), Math.ceil(th / 8), count);
+    encoderPass.end();
     encoder.copyBufferToBuffer(output, 0, readback, 0, count * bytes);
     device.queue.submit([encoder.finish()]);
     await readback.mapAsync(GPUMapMode.READ);

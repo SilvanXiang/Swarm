@@ -441,3 +441,32 @@ footer a {
     font-size: 0.83rem;
   }
 }
+#passes,
+#timing p {
+  font-size: 0.83rem;
+  margin-top: 9px;
+}
+#timing {
+  margin-top: 26px;
+}
+#timing h3 {
+  font-size: 1.05rem;
+  letter-spacing: -0.03em;
+  margin: 0;
+}
+#timing table {
+  font-size: clamp(0.7rem, 1.05vw, 0.84rem);
+}
+#timing td:not(:first-child),
+#timing th:not(:first-child) {
+  text-align: right;
+}
+#timing td,
+#timing th {
+  padding-inline: 2px;
+}
+@media (max-width: 380px) {
+  #timing table {
+    font-size: 0.67rem;
+  }
+}

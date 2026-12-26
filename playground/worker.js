@@ -5,15 +5,19 @@ import { initGpu } from './gpu.js';
 
 let gpu,
   queue = Promise.resolve();
-async function render({ run, task, lease, count, scene, level, cpuOnly }) {
-  const begin = performance.now();
+async function render({ run, task, lease, count, scene, level, cpuOnly, pass = 0 }) {
+  let begin = performance.now();
   const buffer = new ArrayBuffer(HEADER + bytes * count);
   let usedGpu = false;
   if (scene === 'studio' && !cpuOnly) {
     try {
-      if (gpu === undefined) gpu = await initGpu();
+      if (gpu === undefined) {
+        gpu = await initGpu();
+        if (gpu) postMessage('setup:' + Math.round(performance.now() - begin));
+        begin = performance.now();
+      }
       if (gpu) {
-        await gpu(new Uint8Array(buffer, HEADER), task, count, scenes.studio.levels[level]);
+        await gpu(new Uint8Array(buffer, HEADER), task, count, scenes.studio.levels[level], pass);
         usedGpu = true;
       }
     } catch (error) {
@@ -31,6 +35,7 @@ async function render({ run, task, lease, count, scene, level, cpuOnly }) {
         1,
         scene,
         level,
+        pass,
       );
     }
   const view = new DataView(buffer);

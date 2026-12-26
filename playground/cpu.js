@@ -1,4 +1,4 @@
-import { width, height, scenes } from './scene.js';
+import { width, height, scenes, jitter } from './scene.js';
 import { trace } from './studio.js';
 const palette = [
   [5, 12, 28],
@@ -35,7 +35,8 @@ function fractal(x, y) {
   return palette[0];
 }
 
-export function paint(out, x0, y0, w, h, step, scene, level) {
+export function paint(out, x0, y0, w, h, step, scene, level, pass = 0) {
+  const [dx, dy] = jitter(pass);
   const n = scenes[scene].levels[level],
     side = Math.sqrt(n);
   const sample = scene === 'studio' ? trace : fractal;
@@ -48,9 +49,9 @@ export function paint(out, x0, y0, w, h, step, scene, level) {
       for (let j = 0; j < side; j++)
         for (let i = 0; i < side; i++) {
           const color = sample(
-            x0 + (x + (i + 0.5) / side) * step,
-            y0 + (y + (j + 0.5) / side) * step,
-            i + j * side,
+            x0 + (x + (i + dx) / side) * step,
+            y0 + (y + (j + dy) / side) * step,
+            pass * n + i + j * side,
           );
           r += color[0];
           g += color[1];

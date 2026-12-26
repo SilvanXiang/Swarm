@@ -2,7 +2,20 @@ import Peer from 'peerjs';
 import QRCode from 'qrcode';
 import { Coordinator } from '../runtime/coordinator.ts';
 import { HEADER } from '../runtime/wire.ts';
-import { width, height, tw, th, tiles, bytes, position, kind, scenes, valid } from './scene.js';
+import {
+  width,
+  height,
+  tw,
+  th,
+  tiles,
+  bytes,
+  position,
+  kind,
+  scenes,
+  valid,
+  endurance,
+  duration,
+} from './scene.js';
 
 const $ = (id) => document.getElementById(id);
 const text = (id, value) => {
@@ -16,16 +29,62 @@ const text = (id, value) => {
 const token = () =>
   Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) => b.toString(16).padStart(2, '0')).join('');
 const options = { secure: true, config: { iceServers: [{ urls: 'stun:stun.l.google.com:19302' }] } };
-const channel = 'swarm-playground-v2';
+const channel = 'swarm-playground-v3';
 const newWorker = () => new Worker(new URL('./worker.js', import.meta.url), { type: 'module' });
 const invitation = location.hash.slice(1);
 const number = (n) => n.toLocaleString('en-US');
 
-function display({ run, devices }, self, stale = false) {
-  const percent = Math.floor(((run?.units ?? 0) * 100) / tiles);
+function display({ run, devices, config }, self, stale = false) {
+  const timed = config.level === endurance;
+  const units = run?.units ?? 0;
+  const done = run?.finished && !run.stopped && !run.error;
+  const ms = run?.elapsedMs ?? 0;
+  const percent = timed
+    ? done
+      ? 100
+      : Math.min(99, Math.floor((ms * 100) / duration))
+    : Math.floor((units * 100) / tiles);
   $('progress').value = percent;
   text('percent', percent + '%');
-  text('tiles', number(run?.units ?? 0) + ' / ' + number(tiles));
+  text('tileLabel', timed ? 'Tiles accepted' : 'Tiles');
+  text('tiles', number(units) + (timed ? '' : ' / ' + number(tiles)));
+  const spp = scenes[config.scene].levels[config.level];
+  text(
+    'passes',
+    !timed
+      ? ''
+      : !run
+        ? 'Runs for at least 60 seconds, then finishes the current pass.'
+        : (run.finished
+            ? done
+              ? 'Complete'
+              : 'Stopped'
+            : ms >= duration
+              ? 'Finishing this pass'
+              : 'Sampling') +
+          ' · ' +
+          Math.floor(units / tiles) +
+          ' full passes · ' +
+          number(Math.floor(units / tiles) * spp) +
+          ' SPP across the frame',
+  );
+  $('timing').hidden = !run;
+  $('rates').replaceChildren(
+    ...devices
+      .filter((d) => d.online || d.units)
+      .map((d) => {
+        const row = document.createElement('tr');
+        const values = [
+          d.name,
+          d.setup ?? '—',
+          d.rtt == null ? '—' : Number(d.rtt).toFixed(1),
+          d.units ? (d.workMs / d.units).toFixed(2) : '—',
+          ms ? ((d.units * 1000) / ms).toFixed(1) : '—',
+        ];
+        for (const value of values) row.insertCell().textContent = String(value);
+        return row;
+      }),
+  );
   const seconds = Math.floor((run?.elapsedMs ?? 0) / 1000);
   text('elapsed', [Math.floor(seconds / 60), seconds % 60].map((n) => String(n).padStart(2, '0')).join(':'));
   text('count', stale ? 'Last snapshot' : devices.filter((d) => d.online).length + ' online');
@@ -70,10 +129,13 @@ function executor(send, failed) {
   function receive(m) {
     if (m.type === 'cancel') return close();
     if (m.type !== 'work') return;
-    const { scene, level, cpuOnly } = m.job?.params ?? {};
+    const { scene, level, cpuOnly, pass } = m.job?.params ?? {};
     if (
       !valid(scene, level) ||
       typeof cpuOnly !== 'boolean' ||
+      !Number.isSafeInteger(pass) ||
+      pass < 0 ||
+      pass > 1_000_000 ||
       !Number.isSafeInteger(m.run) ||
       !Array.isArray(m.units) ||
       m.units.length > 16
@@ -94,7 +156,7 @@ function executor(send, failed) {
         task + count > tiles
       )
         return failed();
-      worker.postMessage({ run: m.run, task, lease, count, scene, level, cpuOnly });
+      worker.postMessage({ run: m.run, task, lease, count, scene, level, cpuOnly, pass });
     }
   }
   return { receive, close };
@@ -129,9 +191,9 @@ function host() {
         : config.description) +
         ' 1920 × 1080 · ' +
         spp +
-        ' samples per pixel.',
+        (settings().level === endurance ? ' samples per pixel per pass.' : ' samples per pixel.'),
     );
-    text('spec', spp + ' SPP');
+    text('spec', spp + (settings().level === endurance ? ' SPP / pass' : ' SPP'));
     showPreview = true;
     const img = document.querySelector('[data-scene="' + scene + '"] img');
     const draw = () => {
@@ -144,8 +206,17 @@ function host() {
   for (const b of document.querySelectorAll('[data-scene]')) b.onclick = () => select(b.dataset.scene);
   $('load').onchange = $('engine').onchange = () => select(scene);
   const registration = { kernels: [kind], threads: 1, agent: 'Browser' };
+  const setup = new Map();
+  function accept(peer, data) {
+    if (typeof data === 'string' && /^setup:\d{1,7}$/.test(data)) {
+      setup.set(peer.id, Number(data.slice(6)));
+      return;
+    }
+    if (!(data instanceof ArrayBuffer) || data.byteLength > HEADER + 2 * bytes) return coord.drop(peer, 4003);
+    coord.result(peer, new DataView(data));
+  }
   const local = executor(
-    (buffer) => coord.result(me, new DataView(buffer)),
+    (data) => accept(me, data),
     () => {
       coord.drop(me, 4002);
       text('message', 'Local worker stopped. Reload to start a new session.');
@@ -157,51 +228,70 @@ function host() {
     { send: local.receive, close: local.close },
   );
 
+  coord.latency(me, 0);
+  let pass = 0,
+    started = 0,
+    ended,
+    sums;
+  const previous = new Map();
+  const finalRtt = new Map();
   function reduce(first, count, data) {
     for (let i = 0; i < count; i++) {
       const rgba = new Uint8ClampedArray(data.buffer, data.byteOffset + i * bytes, bytes);
+      if (sums) {
+        const offset = (first + i) * bytes;
+        for (let k = 0; k < bytes; k++) {
+          sums[offset + k] += rgba[k];
+          rgba[k] = sums[offset + k] / (pass + 1);
+        }
+      }
       ctx.putImageData(new ImageData(rgba, tw, th), ...position(first + i));
     }
     return true;
   }
+  function totals(p) {
+    const old = previous.get(p.id);
+    return {
+      units: (old?.units ?? 0) + p.units,
+      gpuSamples: (old?.gpuSamples ?? 0) + p.gpuSamples,
+      workMs: (old?.workMs ?? 0) + p.cpu.stats.computeMs + p.webgpu.stats.computeMs,
+    };
+  }
   function refresh() {
+    const config = settings();
     const state = coord.state();
-    if (showPreview) {
-      state.run = null;
-      for (const d of state.devices) d.units = d.gpuSamples = 0;
-    }
-    display(state, me.id);
-    const { run, devices } = state;
+    const run = showPreview ? null : state.run;
+    const peers = new Map([...coord.peers.values()].map((p) => [p.id, p]));
+    const devices = state.devices.map(({ id, name, assigned, online, rtt, host }) => ({
+      id,
+      name,
+      assigned,
+      online,
+      rtt: host ? null : run?.finished ? finalRtt.get(id) : rtt,
+      setup: setup.get(id),
+      ...(run ? totals(peers.get(id)) : { units: 0, gpuSamples: 0, workMs: 0 }),
+    }));
     const snapshot = {
       type: 'snapshot',
-      config: settings(),
+      config,
+      devices,
       run: run && {
-        units: run.units,
-        elapsedMs: run.elapsedMs,
+        units: pass * tiles + run.units,
+        elapsedMs: (ended ?? performance.now()) - started,
         finished: run.finished,
         stopped: run.stopped,
+        error: run.error,
       },
-      devices: devices.map(({ id, name, assigned, online, units, gpuSamples }) => ({
-        id,
-        name,
-        assigned,
-        online,
-        units,
-        gpuSamples,
-      })),
     };
-    for (const p of coord.peers.values()) if (p !== me) p.link?.send(snapshot);
+    display(snapshot, me.id);
+    for (const p of peers.values()) if (p !== me) p.link?.send(snapshot);
   }
-  coord.onTerminal = refresh;
-  $('start').onclick = () => {
-    showPreview = false;
-    ctx.fillStyle = '#14181d';
-    ctx.fillRect(0, 0, width, height);
+  function startPass() {
     coord.start(
       {
         count: tiles,
         totalCost: tiles,
-        job: { kind, params: settings() },
+        job: { kind, params: { ...settings(), pass } },
         unit: () => ({ cost: 1, bytes }),
         merge: (task, data) => reduce(task, 1, data),
         range: { maxUnits: () => 2, measure: (_, n) => ({ cost: n, bytes: n * bytes }), merge: reduce },
@@ -212,6 +302,34 @@ function host() {
       'all',
     );
     refresh();
+  }
+  coord.onTerminal = () => {
+    const run = coord.run;
+    const now = performance.now();
+    // Finish whole frames so every pixel gets the same number of samples.
+    if (sums && !run.error && !run.stopped && now - started < duration) {
+      for (const p of coord.peers.values()) previous.set(p.id, totals(p));
+      pass++;
+      startPass();
+      return;
+    }
+    for (const p of coord.peers.values()) finalRtt.set(p.id, p.rtt);
+    ended = now;
+    sums = undefined;
+    refresh();
+  };
+  $('start').onclick = () => {
+    showPreview = false;
+    ctx.fillStyle = '#14181d';
+    ctx.fillRect(0, 0, width, height);
+    pass = 0;
+    previous.clear();
+    finalRtt.clear();
+    setup.clear();
+    sums = settings().level === endurance ? new Uint32Array(tiles * bytes) : undefined;
+    ended = undefined;
+    started = performance.now();
+    startPass();
   };
   $('stop').onclick = () => coord.stop(coord.run.id);
   select(scene);
@@ -265,10 +383,16 @@ function host() {
   });
   peer.on('connection', (conn) => {
     if (conn.label !== channel || conn.serialization !== 'raw') return conn.close();
-    let p;
+    let p, pingAt, heartbeat;
+    function ping() {
+      if (!conn.open || pingAt !== undefined) return;
+      pingAt = performance.now();
+      conn.send('ping');
+    }
     const authTimeout = setTimeout(() => conn.close(), 10000);
     const lost = () => {
       clearTimeout(authTimeout);
+      clearInterval(heartbeat);
       if (p?.link) coord.drop(p, 4001);
     };
     conn.on('close', lost);
@@ -286,15 +410,21 @@ function host() {
             close: () => conn.close(),
           },
         );
+        ping();
+        heartbeat = setInterval(ping, 1500);
         refresh();
         return;
       }
       if (!p.link) return;
       p.lastSeen = performance.now();
+      if (data === 'pong' && pingAt !== undefined) {
+        coord.latency(p, p.lastSeen - pingAt);
+        pingAt = undefined;
+        return;
+      }
       if (data === 'alive') return;
       if (data === 'leave') return coord.drop(p);
-      if (!(data instanceof ArrayBuffer) || data.byteLength > HEADER + 2 * bytes) return coord.drop(p, 4003);
-      coord.result(p, new DataView(data));
+      accept(p, data);
     });
   });
   window.addEventListener('pagehide', () => peer.destroy(), { once: true });
@@ -361,6 +491,7 @@ function guest() {
       conn.on('error', () => end('Connection lost. Join again to reconnect.'));
       conn.on('data', (data) => {
         if (ended || typeof data !== 'string' || data.length > 16384) return;
+        if (data === 'ping') return conn.send('pong');
         let m;
         try {
           m = JSON.parse(data);
@@ -386,7 +517,8 @@ function guest() {
             (cpuOnly ? 'CPU' : config.engine) +
               ' · ' +
               config.levels[level] +
-              ' samples per pixel. Keep this tab open to contribute.',
+              (level === endurance ? ' samples per pixel per pass · 60s+ run.' : ' samples per pixel.') +
+              ' Keep this tab open to contribute.',
           );
           last = m;
           display(m, self);
