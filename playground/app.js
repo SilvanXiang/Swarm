@@ -29,8 +29,9 @@ const text = (id, value) => {
 const token = () =>
   Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) => b.toString(16).padStart(2, '0')).join('');
 const options = { secure: true, config: { iceServers: [{ urls: 'stun:stun.l.google.com:19302' }] } };
-const channel = 'swarm-playground-v3';
-const newWorker = () => new Worker(new URL('./worker.js', import.meta.url), { type: 'module' });
+const channel = 'swarm-playground-v4';
+const newWorker = () =>
+  new Worker(new URL('./worker.js' + new URL(import.meta.url).search, import.meta.url), { type: 'module' });
 const invitation = location.hash.slice(1);
 const number = (n) => n.toLocaleString('en-US');
 
@@ -96,9 +97,7 @@ function display({ run, devices, config }, self, stale = false) {
           ? 'Offline'
           : stale
             ? 'Last seen'
-            : d.assigned
-              ? 'Working'
-              : 'Ready';
+            : d.workerState || (d.assigned ? 'Working' : 'Ready');
       const engine = d.gpuSamples ? (d.units > d.gpuSamples ? 'GPU + CPU' : 'WebGPU') : d.units ? 'CPU' : '—';
       for (const cell of [d.name + (d.id === self ? ' (you)' : ''), status, engine, number(d.units)]) {
         row.insertCell().textContent = cell;
@@ -109,6 +108,7 @@ function display({ run, devices, config }, self, stale = false) {
   if (!invitation) {
     const busy = !!run && !run.finished;
     $('start').hidden = busy;
+    $('start').disabled = !devices.some((d) => d.online && !d.workerState);
     $('stop').hidden = !busy;
     text(
       'imageLabel',
@@ -121,13 +121,37 @@ function display({ run, devices, config }, self, stale = false) {
 
 // Only allow the bundled kernels and bounded load presets.
 function executor(send, failed) {
-  let worker;
+  let worker,
+    startup,
+    forceCpu = false;
   function close() {
-    worker?.terminate();
+    clearTimeout(startup);
+    if (!worker) return;
+    worker.onmessage = worker.onerror = null;
+    worker.terminate();
     worker = undefined;
+  }
+  function open() {
+    worker = newWorker();
+    const onFailure = () => {
+      close();
+      failed();
+    };
+    startup = setTimeout(onFailure, 10000);
+    worker.onmessage = (e) => {
+      if (e.data === 'ready') clearTimeout(startup);
+      send(e.data);
+    };
+    worker.onerror = onFailure;
   }
   function receive(m) {
     if (m.type === 'cancel') return close();
+    if (m.type === 'prepare') {
+      close();
+      forceCpu = m.cpuOnly;
+      open();
+      return;
+    }
     if (m.type !== 'work') return;
     const { scene, level, cpuOnly, pass } = m.job?.params ?? {};
     if (
@@ -141,11 +165,7 @@ function executor(send, failed) {
       m.units.length > 16
     )
       return failed();
-    if (!worker) {
-      worker = newWorker();
-      worker.onmessage = (e) => send(e.data);
-      worker.onerror = failed;
-    }
+    if (!worker) open();
     for (const unit of m.units) {
       const { task, lease, count = 1 } = unit ?? {};
       if (
@@ -156,7 +176,16 @@ function executor(send, failed) {
         task + count > tiles
       )
         return failed();
-      worker.postMessage({ run: m.run, task, lease, count, scene, level, cpuOnly, pass });
+      worker.postMessage({
+        run: m.run,
+        task,
+        lease,
+        count,
+        scene,
+        level,
+        cpuOnly: cpuOnly || forceCpu,
+        pass,
+      });
     }
   }
   return { receive, close };
@@ -207,7 +236,37 @@ function host() {
   $('load').onchange = $('engine').onchange = () => select(scene);
   const registration = { kernels: [kind], threads: 1, agent: 'Browser' };
   const setup = new Map();
+  // Returning work and closing a WebRTC channel are independent operations.
+  const cpuFallback = new Set();
+  const parked = new Set();
+  function recover(p) {
+    if (!p.link || parked.has(p.id)) return;
+    coord.updateCompute(p, { threads: 0, kernels: [kind] });
+    for (const [task, lease] of p.leases) coord.release(p, coord.run.id, task, lease.token);
+    if (!cpuFallback.has(p.id)) {
+      cpuFallback.add(p.id);
+      p.link.send({ type: 'prepare', cpuOnly: true });
+    } else {
+      parked.add(p.id);
+      p.link.send({ type: 'cancel' });
+      if (p === me) text('message', 'Local worker stalled. Other devices can continue.');
+      if (![...coord.peers.values()].some((peer) => peer.link && peer.threads) && coord.run?.end === null) {
+        coord.stop(coord.run.id);
+        text('message', 'No working devices remain. Rejoin or reload the page.');
+      }
+    }
+    refresh();
+  }
   function accept(peer, data) {
+    if (data === 'ready') {
+      if (!peer.threads && !parked.has(peer.id)) {
+        coord.updateCompute(peer, { threads: 1, kernels: [kind] });
+        peer.lastProgress = performance.now();
+        refresh();
+      }
+      return;
+    }
+    if (data === 'failed') return recover(peer);
     if (typeof data === 'string' && /^setup:\d{1,7}$/.test(data)) {
       setup.set(peer.id, Number(data.slice(6)));
       return;
@@ -217,11 +276,7 @@ function host() {
   }
   const local = executor(
     (data) => accept(me, data),
-    () => {
-      coord.drop(me, 4002);
-      text('message', 'Local worker stopped. Reload to start a new session.');
-      $('start').disabled = true;
-    },
+    () => recover(me),
   );
   const me = coord.join(
     { ...registration, host: true, name: 'Host', identity: 'host' },
@@ -267,6 +322,14 @@ function host() {
       name,
       assigned,
       online,
+      workerState: peers.get(id).threads
+        ? ''
+        : parked.has(id)
+          ? 'Stalled'
+          : cpuFallback.has(id)
+            ? 'Restarting'
+            : 'Starting',
+      fallback: cpuFallback.has(id),
       rtt: host ? null : run?.finished ? finalRtt.get(id) : rtt,
       setup: setup.get(id),
       ...(run ? totals(peers.get(id)) : { units: 0, gpuSamples: 0, workMs: 0 }),
@@ -334,14 +397,21 @@ function host() {
   $('stop').onclick = () => coord.stop(coord.run.id);
   select(scene);
   setInterval(() => {
-    me.lastSeen = performance.now();
+    const now = performance.now();
+    me.lastSeen = now;
+    for (const p of coord.peers.values()) {
+      if (!p.link || !p.outstanding || now - p.lastSeen >= 6000) continue;
+      const oldest = p.leases.values().next().value;
+      if (now - Math.max(p.lastProgress, oldest.issued) > 3500 + Math.min(2000, 4 * (p.rtt ?? 0))) recover(p);
+    }
     coord.tick();
     if (coord.run?.end === null || coord.peers.size > 1) refresh();
   }, 500);
 
   const id = token(),
     key = token();
-  const url = location.origin + location.pathname + '#join=' + id + '.' + key;
+  const url =
+    location.origin + location.pathname + new URL(import.meta.url).search + '#join=' + id + '.' + key;
   $('copy').disabled = true;
   text('status', 'Hosting · Connecting…');
   const peer = new Peer(id, options);
@@ -377,7 +447,13 @@ function host() {
     };
     $('qr').src = await QRCode.toDataURL(url, { margin: 4, width: 360 });
   });
-  peer.on('disconnected', offline);
+  peer.on('disconnected', () => {
+    if (peer.destroyed) return;
+    offline();
+    setTimeout(() => {
+      if (peer.disconnected && !peer.destroyed) peer.reconnect();
+    }, 1500);
+  });
   peer.on('error', (e) => {
     if (e.type !== 'webrtc' && e.type !== 'peer-unavailable') offline();
   });
@@ -390,32 +466,51 @@ function host() {
       conn.send('ping');
     }
     const authTimeout = setTimeout(() => conn.close(), 10000);
+    const link = {
+      send: (m) => {
+        if (conn.open) conn.send(JSON.stringify(m));
+      },
+      close: (code, reason) => {
+        clearInterval(heartbeat);
+        if (conn.open && code !== 1000) {
+          link.send({ type: 'closed', code, reason });
+          setTimeout(() => conn.close(), 150);
+        } else conn.close();
+      },
+    };
     const lost = () => {
       clearTimeout(authTimeout);
       clearInterval(heartbeat);
-      if (p?.link) coord.drop(p, 4001);
+      if (p?.link === link) coord.drop(p, 4001, 'Connection interrupted');
     };
     conn.on('close', lost);
     conn.on('error', lost);
     conn.on('data', (data) => {
       if (!p) {
-        if (data !== key || coord.peers.size >= 32) return conn.close();
+        if (typeof data !== 'string' || data.length !== 65 || !data.startsWith(key + '.'))
+          return conn.close();
+        const identity = data.slice(33);
+        const known = coord.peers.get(identity);
+        if (!/^[0-9a-f]{32}$/.test(identity) || (!known && coord.peers.size >= 32)) return conn.close();
         clearTimeout(authTimeout);
         p = coord.join(
-          { ...registration, host: false, identity: token(), name: 'Device ' + (coord.peers.size + 1) },
           {
-            send: (m) => {
-              if (conn.open) conn.send(JSON.stringify(m));
-            },
-            close: () => conn.close(),
+            ...registration,
+            threads: 0,
+            host: false,
+            identity,
+            name: known?.info.name ?? 'Device ' + (coord.peers.size + 1),
           },
+          link,
         );
+        parked.delete(p.id);
+        link.send({ type: 'prepare', cpuOnly: cpuFallback.has(p.id) });
         ping();
         heartbeat = setInterval(ping, 1500);
         refresh();
         return;
       }
-      if (!p.link) return;
+      if (p.link !== link) return;
       p.lastSeen = performance.now();
       if (data === 'pong' && pingAt !== undefined) {
         coord.latency(p, p.lastSeen - pingAt);
@@ -442,55 +537,86 @@ function guest() {
     return text('message', 'Invalid invitation. Scan the code on the host again.');
   }
   const [, id, key] = match;
+  const identity = token();
+  let retry,
+    attempts = 0,
+    last,
+    self,
+    disconnect;
+  function leave() {
+    clearTimeout(retry);
+    disconnect?.('You left the swarm.');
+    text('status', 'Disconnected');
+    text('message', 'You left the swarm.');
+    $('join').hidden = false;
+    $('leave').hidden = true;
+  }
+  $('leave').onclick = leave;
   $('join').onclick = () => {
+    attempts = 0;
+    connect();
+  };
+  function connect() {
     $('join').hidden = true;
     $('leave').hidden = false;
-    text('status', 'Joining…');
-    text('message', '');
+    if (!attempts) {
+      text('status', 'Joining…');
+      text('message', '');
+    }
+    const connectedAt = performance.now();
     const peer = new Peer(token(), options);
     let conn,
-      self,
-      last,
       ended = false,
-      seen = performance.now();
+      seen = performance.now(),
+      welcomed = false;
     const local = executor(
       (data) => {
-        if (conn.open) conn.send(data);
+        if (!ended && conn.open) conn.send(data);
       },
-      () => end('Compute worker stopped.'),
+      () => {
+        if (!ended && conn.open) conn.send('failed');
+      },
     );
     const heartbeat = setInterval(() => {
-      if (performance.now() - seen > 15000)
-        return end('Host unreachable. Check the invitation and Wi-Fi, then try again.');
-      if (self && conn.open) conn.send('alive');
+      if (performance.now() - seen > 15000) return end('Host did not respond.', true);
+      if (welcomed && conn.open) conn.send('alive');
     }, 1000);
-    function end(reason) {
+    function end(reason, reconnect = false) {
       if (ended) return;
       ended = true;
       local.close();
       clearInterval(heartbeat);
       peer.destroy();
       if (last) display(last, self, true);
+      if (reconnect && attempts < 5) {
+        const delay = Math.min(8000, 750 * 2 ** attempts++);
+        text('status', 'Reconnecting…');
+        text('message', reason + ' Retrying (' + attempts + '/5).');
+        retry = setTimeout(connect, delay);
+        return;
+      }
       $('join').hidden = false;
       $('leave').hidden = true;
       text('status', 'Disconnected');
-      text('message', reason);
+      text('message', reason + (reconnect ? ' Check the host tab and scan its current code.' : ''));
     }
-    $('leave').onclick = () => {
+    disconnect = (reason) => {
       if (conn?.open) conn.send('leave');
-      end('You left the swarm.');
+      end(reason);
     };
     peer.on('error', () => {
-      if (!self) end('Could not reach the host. Check the invitation and try again.');
+      if (!welcomed) end('Could not reach the host.', true);
     });
     peer.on('connection', (c) => c.close());
     peer.on('open', () => {
+      if (ended) return;
       conn = peer.connect(id, { label: channel, serialization: 'raw', reliable: true });
-      conn.on('open', () => conn.send(key));
-      conn.on('close', () => end('Host connection closed.'));
-      conn.on('error', () => end('Connection lost. Join again to reconnect.'));
+      conn.on('open', () => conn.send(key + '.' + identity));
+      conn.on('close', () => end('WebRTC connection interrupted.', true));
+      conn.on('error', () => end('WebRTC transport error.', true));
       conn.on('data', (data) => {
         if (ended || typeof data !== 'string' || data.length > 16384) return;
+        seen = performance.now();
         if (data === 'ping') return conn.send('pong');
         let m;
         try {
@@ -498,10 +624,12 @@ function guest() {
         } catch {
           return end('Invalid host message.');
         }
-        seen = performance.now();
+        if (m?.type === 'closed') return end(m.reason, [4001, 4002].includes(m.code));
         if (m?.type === 'welcome') {
           self = m.id;
+          welcomed = true;
           text('status', 'Connected');
+          text('message', '');
         } else if (self && m?.type === 'snapshot' && Array.isArray(m.devices)) {
           const { scene, level, cpuOnly } = m.config ?? {};
           if (
@@ -520,17 +648,28 @@ function guest() {
               (level === endurance ? ' samples per pixel per pass · 60s+ run.' : ' samples per pixel.') +
               ' Keep this tab open to contribute.',
           );
+          if (performance.now() - connectedAt > 5000) attempts = 0;
+          const mine = m.devices.find((d) => d.id === self);
+          text(
+            'message',
+            mine?.workerState === 'Stalled'
+              ? 'Worker stalled. Leave and rejoin to restart it.'
+              : mine?.fallback
+                ? 'Worker restarted in CPU mode.'
+                : '',
+          );
           last = m;
           display(m, self);
           text(
             'status',
-            !m.run ? 'Connected' : m.run.stopped ? 'Stopped' : m.run.finished ? 'Complete' : 'Computing',
+            mine?.workerState ||
+              (!m.run ? 'Connected' : m.run.stopped ? 'Stopped' : m.run.finished ? 'Complete' : 'Computing'),
           );
         } else if (self && m) local.receive(m);
       });
     });
-  };
-  window.addEventListener('pagehide', () => $('leave').click(), { once: true });
+  }
+  window.addEventListener('pagehide', leave, { once: true });
 }
 window.addEventListener('hashchange', () => location.reload());
 window.addEventListener('pageshow', (e) => {

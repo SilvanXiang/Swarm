@@ -49,3 +49,4 @@ async function render({ run, task, lease, count, scene, level, cpuOnly, pass = 0
 onmessage = ({ data }) => {
   queue = queue.then(() => render(data)).catch((error) => self.reportError(error));
 };
+postMessage('ready');
