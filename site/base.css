@@ -1,0 +1,281 @@
+@font-face {
+  font-family: Inter;
+  src: url('./try/inter.woff2') format('woff2');
+  font-style: normal;
+  font-weight: 100 900;
+  font-display: swap;
+}
+:root {
+  color-scheme: light;
+  --paper: #faf9f5;
+  --ink: #191a18;
+  --accent: #d94413;
+  --action: #c73908;
+  --muted: #5c5b55;
+  --line: #d7d6ce;
+  --panel: #fffefa;
+  --sub: #eeeee8;
+  --image-outline: oklch(0 0 0 / 0.1);
+  --mono: 'SFMono-Regular', Consolas, 'Liberation Mono', monospace;
+  --shadow:
+    0 0 0 1px oklch(0 0 0 / 0.06), 0 1px 2px -1px oklch(0 0 0 / 0.06), 0 2px 4px 0 oklch(0 0 0 / 0.04);
+  --shadow-hover:
+    0 0 0 1px oklch(0 0 0 / 0.08), 0 1px 2px -1px oklch(0 0 0 / 0.08), 0 2px 4px 0 oklch(0 0 0 / 0.06);
+  background: var(--paper);
+  color: var(--ink);
+  font:
+    16px/1.5 Inter,
+    system-ui,
+    sans-serif;
+}
+* {
+  box-sizing: border-box;
+}
+body,
+h1,
+h2,
+h3,
+p,
+figure,
+dl,
+dd {
+  margin: 0;
+}
+[hidden] {
+  display: none !important;
+}
+a,
+button,
+select {
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+}
+button {
+  background: none;
+  border: 0;
+  padding: 0;
+}
+a {
+  text-decoration: none;
+}
+:focus-visible {
+  outline: 3px solid #2683cc;
+  outline-offset: 4px;
+}
+.wrap {
+  width: min(1240px, 88%);
+  margin-inline: auto;
+}
+.nav,
+.nav nav,
+.brand,
+footer,
+.github,
+.button,
+.link {
+  display: flex;
+  align-items: center;
+}
+.nav {
+  justify-content: space-between;
+  min-height: 84px;
+  border-bottom: 1px solid var(--line);
+}
+.brand {
+  font-size: 1.85rem;
+  font-weight: 770;
+  letter-spacing: -0.06em;
+  gap: 10px;
+  line-height: 1;
+}
+.brand img {
+  width: 1.46em;
+  height: 1.46em;
+}
+.nav nav {
+  gap: clamp(18px, 3vw, 40px);
+  font-size: 0.925rem;
+  font-weight: 530;
+  letter-spacing: -0.025em;
+}
+.nav nav a {
+  display: flex;
+  align-items: center;
+  min-height: 42px;
+}
+.github {
+  gap: 8px;
+  padding: 0 14px 0 16px;
+  color: var(--paper);
+  background: var(--ink);
+  border-radius: 8px;
+}
+.icon {
+  height: 1.2em;
+  width: 1.2em;
+  fill: none;
+  stroke: currentColor;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.icon path {
+  stroke-width: 2;
+  vector-effect: non-scaling-stroke;
+}
+.github .icon {
+  width: 1em;
+}
+.button {
+  justify-content: center;
+  min-height: 50px;
+  font-weight: 600;
+  letter-spacing: -0.025em;
+  gap: 13px;
+  padding: 0 20px 0 22px;
+  border-radius: 9px;
+  border: 1px solid transparent;
+  box-shadow: var(--shadow);
+}
+.primary {
+  background: var(--action);
+  color: white;
+}
+.secondary {
+  background: var(--panel);
+  padding: 0 22px 0 20px;
+  gap: 10px;
+}
+.link {
+  gap: 7px;
+  font-weight: 550;
+  color: var(--action);
+}
+.button:active,
+.github:active {
+  transform: translateY(1px);
+}
+button:disabled,
+select:disabled {
+  cursor: default;
+  opacity: 0.55;
+}
+.mono,
+.eyebrow {
+  font: 500 0.79rem/1.5 var(--mono);
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+footer {
+  margin-top: 60px;
+  padding: 25px 0 36px;
+  gap: 22px;
+  color: var(--muted);
+  font-size: 0.855rem;
+  border-top: 1px solid var(--line);
+}
+footer > span:first-child {
+  margin-right: auto;
+}
+footer span[lang] {
+  margin-left: 8px;
+}
+@media (hover: hover) {
+  .nav nav a:not(.github):hover,
+  footer a:hover,
+  .links a:hover,
+  .demo:hover h3 {
+    color: var(--action);
+  }
+  .github:hover {
+    background: var(--action);
+    color: #fff;
+  }
+  .button:hover:enabled,
+  a.button:hover {
+    box-shadow: var(--shadow-hover);
+  }
+  .primary:hover:enabled,
+  a.primary:hover {
+    background: #ad3109;
+    color: #fff;
+  }
+  .secondary:hover:enabled,
+  a.secondary:hover {
+    color: var(--action);
+  }
+  .link:hover {
+    text-decoration: underline;
+    text-underline-offset: 0.25em;
+  }
+}
+@media (max-width: 740px) {
+  .wrap {
+    width: 90%;
+  }
+  .nav {
+    min-height: 70px;
+  }
+  .brand {
+    font-size: 1.48rem;
+    gap: 6px;
+  }
+  .nav nav {
+    font-size: 0.84rem;
+    gap: 16px;
+  }
+  .nav nav a.releases {
+    display: none;
+  }
+  .github {
+    padding: 0 9px 0 11px;
+    gap: 4px;
+  }
+  .nav nav a.github {
+    min-height: 36px;
+  }
+  footer {
+    gap: 12px;
+    flex-wrap: wrap;
+    font-size: 0.77rem;
+    margin-top: 40px;
+  }
+}
+@media (max-width: 510px) {
+  .nav nav a.navtry {
+    display: none;
+  }
+  .button {
+    font-size: 0.9rem;
+    min-height: 46px;
+    padding-inline: 16px 14px;
+    gap: 8px;
+  }
+  .secondary {
+    padding-inline: 14px 16px;
+  }
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    color-scheme: dark;
+    --paper: #181917;
+    --ink: #faf9f3;
+    --panel: #292a27;
+    --sub: #242521;
+    --line: #42443e;
+    --muted: #b9bab1;
+    --accent: #ff6938;
+    --action: #ff784c;
+    --image-outline: oklch(1 0 0 / 0.1);
+    --shadow: 0 0 0 1px oklch(1 0 0 / 0.08);
+    --shadow-hover: 0 0 0 1px oklch(1 0 0 / 0.13);
+  }
+  .primary {
+    color: #171810;
+  }
+  .brand img {
+    filter: brightness(1.4);
+  }
+}
