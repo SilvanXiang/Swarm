@@ -1,1 +1,10 @@
-{"name":"swarm-pages","private":true,"type":"module","dependencies":{"esbuild":"0.28.2","peerjs":"1.5.5"}}
+{
+  "name": "swarm-pages",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@fontsource-variable/inter": "6.0.0",
+    "esbuild": "0.28.2",
+    "peerjs": "1.5.5"
+  }
+}

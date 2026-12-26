@@ -1,78 +1,157 @@
 <!doctype html>
 <html lang="en">
-<head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="referrer" content="no-referrer">
-  <meta name="description" content="Try Swarm in your browser. Invite a second device to render the Mandelbrot set together.">
-  <link rel="icon" href="../mark.svg" type="image/svg+xml">
-  <link rel="stylesheet" href="./style.css">
-  <title>Try Swarm · Mandelbrot set</title>
-  <script type="module" src="./app.js"></script>
-</head>
-<body>
-  <header>
-    <a class="brand" href="../"><img src="../mark.svg" alt="">Swarm</a>
-    <span id="status" role="status">Connecting…</span>
-  </header>
-  <noscript>This demo needs JavaScript to run the calculation in your browser.</noscript>
-  <main>
-    <section id="host">
-      <div class="hero">
-        <div>
-          <h1>Mandelbrot set</h1>
-          <p>This tab hosts a private session. Render solo or invite devices to help.</p>
-        </div>
-        <button type="button" id="start" class="primary">Start render</button>
-        <button type="button" id="stop" hidden>Stop render</button>
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <meta name="referrer" content="no-referrer" />
+    <meta
+      name="description"
+      content="Run a distributed CPU or WebGPU calculation across your own browsers."
+    />
+    <link rel="icon" href="../mark.svg" type="image/svg+xml" />
+    <link rel="preload" as="font" href="./inter.woff2" type="font/woff2" crossorigin />
+    <link rel="stylesheet" href="../base.css" />
+    <link rel="stylesheet" href="./style.css" />
+    <title>Try Swarm · Playground</title>
+    <script type="module" src="./app.js"></script>
+  </head>
+  <body>
+    <header class="nav wrap">
+      <a class="brand" href="../"><img width="44" height="44" src="../mark.svg" alt="" />Swarm</a>
+      <nav aria-label="Main">
+        <a class="navtry" aria-current="page" href="./">Playground</a><a href="../#docs">Docs</a
+        ><a class="releases" href="https://github.com/SilvanXiang/Swarm/releases">Releases</a
+        ><a class="github" href="https://github.com/SilvanXiang/Swarm"
+          >GitHub
+          <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 19 19 5M6 5h13v13" /></svg
+        ></a>
+      </nav>
+    </header>
+    <noscript>This demo needs JavaScript to run the calculation in your browser.</noscript>
+    <main class="wrap">
+      <div class="heading">
+        <h1 id="title">Playground</h1>
+        <span id="status" role="status">Connecting…</span>
       </div>
-      <section id="invitation" aria-labelledby="invite-title">
-        <h2 id="invite-title">Invite a device</h2>
-        <div class="pair">
-          <img id="qr" alt="Scan to join this Swarm session" width="160" height="160">
-          <div>
-            <p>Scan with another device or share the link with someone you trust.</p>
-            <button type="button" id="copy">Copy link</button>
+      <div id="host">
+        <section class="choices" aria-label="Choose a workload">
+          <button data-scene="fractal" aria-pressed="true">
+            <img src="./fractal.png" width="90" height="60" alt="" />
+            <span>Mandelbrot zoom<small>CPU · Fractals</small></span>
+            <i></i>
+          </button>
+          <button data-scene="studio" aria-pressed="false">
+            <img src="./studio.png" width="90" height="60" alt="" />
+            <span>Ray tracing<small>WebGPU / CPU · 3D</small></span>
+            <i></i>
+          </button>
+        </section>
+        <div class="settings">
+          <label
+            >Load<select id="load">
+              <option value="0">Standard</option>
+              <option value="1" selected>Heavy</option>
+              <option value="2">Ultra</option>
+            </select></label
+          >
+          <label id="engineField" hidden
+            >Engine<select id="engine">
+              <option value="auto">Auto</option>
+              <option value="cpu">CPU only</option>
+            </select></label
+          >
+          <span id="spec" class="mono"></span>
+          <button type="button" id="start" class="button primary">
+            Start run
+            <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12h16m-7-7 7 7-7 7" /></svg>
+          </button>
+          <button type="button" id="stop" class="button secondary" hidden>
+            <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
+              <rect x="5" y="5" width="14" height="14" rx="1.5" fill="currentColor" />
+            </svg>
+            Stop run
+          </button>
+        </div>
+        <section id="invitation">
+          <h2>Invite a device</h2>
+          <p>This tab hosts a private session. Scan the code on another device and tap <b>Join swarm</b>.</p>
+          <div class="pair">
+            <div class="qrBox">
+              <img id="qr" alt="Scan to join this Swarm session" width="168" height="168" />
+            </div>
+            <div class="share">
+              <input
+                type="text"
+                readonly
+                id="invite"
+                aria-label="Invitation link"
+                spellcheck="false"
+                placeholder="Preparing link…"
+              />
+              <button type="button" class="link" id="copy" disabled>Copy link</button>
+            </div>
           </div>
-        </div>
-        <input type="text" readonly id="invite" aria-label="Invitation link" spellcheck="false" placeholder="Preparing invitation…">
+        </section>
+      </div>
+      <section id="guest" hidden>
+        <p id="guestInfo">
+          Join this private session to compute tiles on your device. Keep this tab open while you work.
+        </p>
+        <button type="button" id="join" class="button primary">
+          Join swarm
+          <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12h16m-7-7 7 7-7 7" /></svg>
+        </button>
+        <button type="button" id="leave" class="button secondary" hidden>Leave swarm</button>
       </section>
-    </section>
-    <section id="guest" class="hero" hidden>
-      <div>
-        <h1>Join the render</h1>
-        <p>Use this device’s CPU to calculate tiles of the Mandelbrot set. The host combines them into one image.</p>
-      </div>
-      <button type="button" id="join" class="primary">Join swarm</button>
-      <button type="button" id="leave" hidden>Leave swarm</button>
-    </section>
-    <p id="message" role="status"></p>
-    <section class="render" aria-label="Render progress">
-      <figure id="preview">
-        <canvas id="canvas" width="1920" height="1080" aria-label="Mandelbrot set rendered tile by tile"></canvas>
-        <figcaption><span id="imageLabel">Preview</span><span>1920 × 1080</span></figcaption>
-      </figure>
-      <progress id="progress" max="100" value="0" aria-label="Tiles completed"></progress>
-      <dl>
-        <div><dt>Progress</dt><dd id="percent">0%</dd></div>
-        <div><dt>Tiles</dt><dd id="tiles">–</dd></div>
-        <div><dt>Elapsed</dt><dd id="elapsed">00:00</dd></div>
-      </dl>
-    </section>
-    <section class="roster" aria-labelledby="devices-title">
-      <div class="section-title">
-        <h2 id="devices-title">Devices</h2>
-        <span id="count"></span>
-      </div>
-      <table>
-        <thead><tr><th>Device</th><th>Status</th><th>Tiles</th></tr></thead>
-        <tbody id="devices"></tbody>
-      </table>
-    </section>
-  </main>
-  <footer>
-    <p>Keep this tab open. For best results, use the same Wi-Fi. PeerJS Cloud helps browsers connect. They exchange work directly over WebRTC. <a href="./licenses.txt">Licenses</a></p>
-    <a href="https://github.com/SilvanXiang/Swarm" target="_blank" rel="noopener noreferrer">Swarm on GitHub ↗</a>
-  </footer>
-</body>
+      <p id="message" role="status"></p>
+      <section class="render" aria-label="Progress">
+        <figure id="preview">
+          <div class="screen">
+            <canvas id="canvas" width="1920" height="1080" aria-label="Distributed result"></canvas>
+            <span id="imageLabel" class="mono">Preview</span>
+          </div>
+        </figure>
+        <progress id="progress" aria-label="Tiles completed" max="100" value="0"></progress>
+        <dl>
+          <div>
+            <dt>Progress</dt>
+            <dd id="percent">0%</dd>
+          </div>
+          <div>
+            <dt>Tiles</dt>
+            <dd id="tiles">–</dd>
+          </div>
+          <div>
+            <dt>Elapsed</dt>
+            <dd id="elapsed">00:00</dd>
+          </div>
+        </dl>
+        <p id="description"></p>
+      </section>
+      <section class="roster">
+        <div class="section-title">
+          <h2>Devices</h2>
+          <span id="count"></span>
+        </div>
+        <table>
+          <thead>
+            <tr>
+              <th>Device</th>
+              <th>Status</th>
+              <th>Engine</th>
+              <th>Tiles</th>
+            </tr>
+          </thead>
+          <tbody id="devices"></tbody>
+        </table>
+      </section>
+    </main>
+    <footer class="wrap">
+      <span>Keep this tab open. PeerJS Cloud helps browsers connect. Work travels directly over WebRTC.</span
+      ><a href="./licenses.txt"
+        >Licenses
+        <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 19 19 5M6 5h13v13" /></svg
+      ></a>
+    </footer>
+  </body>
 </html>
